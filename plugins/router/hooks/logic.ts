@@ -16,17 +16,23 @@ export const FORK = 'fork'
 export const DEFAULT_TYPE = 'general-purpose'
 
 // The agent types Claude Code ships, and what each fixes, from the Built-in
-// subagents section of https://code.claude.com/docs/en/sub-agents.md as it stood
-// for 2.1.317. None of them sets an effort. A file named like one of these in
-// `.claude/agents` or `~/.claude/agents` replaces it, so files are looked up first.
-export const BUILT_IN: Readonly<Record<string, Definition>> = {
-  'general-purpose': {},
-  Explore: {},
-  Plan: {},
-  claude: {},
-  'statusline-setup': { model: 'sonnet' },
-  'claude-code-guide': { model: 'haiku' },
-}
+// subagents section of https://code.claude.com/docs/en/sub-agents.md as it read
+// on 2026-11-24. None of them sets an effort. An agent with one of these names
+// in `.claude/agents` or `~/.claude/agents` replaces it, so files are looked up
+// first. A Map, so a type named `constructor` finds nothing.
+export const BUILT_IN: ReadonlyMap<string, Definition> = new Map([
+  ['general-purpose', {}],
+  ['Explore', {}],
+  ['Plan', {}],
+  ['claude', {}],
+  ['statusline-setup', { model: 'sonnet' }],
+  ['claude-code-guide', { model: 'haiku' }],
+  // Haiku, or the session's model where Haiku can't be used.
+  ['web-fetch', { model: 'haiku' }],
+])
+
+// The levels Claude Code takes as an effort, on a call and in a definition.
+export const EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
 // One of this plugin's own agents, as a refusal lists it: what it fixes and its
 // description, which says when to pick it.
@@ -35,8 +41,16 @@ export type Route = { agent: string; model: string; effort: string; description:
 // Cheapest first, the order of the routing table.
 const MODEL_ORDER = ['haiku', 'sonnet', 'opus', 'fable']
 
-const isSet = (value: unknown): boolean =>
-  (typeof value === 'string' && value.trim() !== '') || typeof value === 'number'
+// What counts as a value for each setting, on a call and in a definition. A
+// model is any name but `inherit`, which names the session's model: the choice
+// the router is there to stop. Model names can't be listed, since a definition
+// may hold a full model id. An effort is one of the five levels.
+const SETS: Readonly<Record<Setting, (value: string) => boolean>> = {
+  model: value => value !== '' && value !== 'inherit',
+  effort: value => EFFORT_LEVELS.includes(value),
+}
+
+const isSet = (setting: Setting, value: unknown): value is string => typeof value === 'string' && SETS[setting](value.trim())
 
 // The agent type a call runs: its `subagent_type`, else the default type.
 export function typeOf(call: Readonly<Record<string, unknown>>): string {
@@ -48,7 +62,7 @@ export const isFork = (call: Readonly<Record<string, unknown>>): boolean => type
 
 // The settings the call itself leaves open.
 export function openIn(call: Readonly<Record<string, unknown>>): Setting[] {
-  return SETTINGS.filter(setting => !isSet(call[setting]))
+  return SETTINGS.filter(setting => !isSet(setting, call[setting]))
 }
 
 // The settings neither the call nor the definition fixes.
@@ -76,22 +90,46 @@ export function frontmatter(text: string): Record<string, string> | undefined {
   return fields
 }
 
-// An agent file's name, description and what it fixes. `model: inherit` fixes
-// nothing: it names the session's model, which is what the router is there to
-// stop. The name falls back to the file's own, as Claude Code does for a
-// plugin's agent.
-export function agentOf(text: string, fileName: string): { name: string; description: string; definition: Definition } {
-  const fields = frontmatter(text) ?? {}
+// An agent as its file defines it: its name, its description and what it fixes.
+export type Agent = { name: string; description: string; definition: Definition }
+
+// What the frontmatter fixes. A value that is no value for its setting fixes nothing.
+function fixedBy(fields: Readonly<Record<string, string>>): Definition {
   const definition: Definition = {}
-  if (fields.model !== undefined && fields.model !== '' && fields.model !== 'inherit') definition.model = fields.model
-  if (fields.effort !== undefined && fields.effort !== '') definition.effort = fields.effort
-  const ownName = fields.name !== undefined && fields.name !== '' ? fields.name : fileName.replace(/\.md$/, '')
-  return { name: ownName, description: fields.description ?? '', definition }
+  for (const setting of SETTINGS) {
+    const value = fields[setting]
+    if (isSet(setting, value)) definition[setting] = value
+  }
+  return definition
+}
+
+// The agent in a file of a plugin's `agents` folder. Claude Code loads it
+// whatever its frontmatter holds, under the file's name when it gives none.
+export function pluginAgentOf(text: string, fileName: string): Agent {
+  const fields = frontmatter(text) ?? {}
+  const name = fields.name !== undefined && fields.name !== '' ? fields.name : fileName.replace(/\.md$/, '')
+  return { name, description: fields.description ?? '', definition: fixedBy(fields) }
+}
+
+// The longest name Claude Code takes for an agent.
+const MAX_NAME = 256
+
+// The agent in a file of a project's or the user's `.claude/agents`, or
+// undefined for a file Claude Code skips: one with no name or no description
+// is documentation kept beside the agents, and a name that starts with `-`,
+// holds a `:` or is longer than 256 characters is refused. Claude Code also
+// skips a file whose YAML doesn't parse, which this reader can't tell.
+export function standaloneAgentOf(text: string): Agent | undefined {
+  const fields = frontmatter(text) ?? {}
+  const { name = '', description = '' } = fields
+  if (name === '' || description === '') return undefined
+  if (name.startsWith('-') || name.includes(':') || name.length > MAX_NAME) return undefined
+  return { name, description, definition: fixedBy(fields) }
 }
 
 // The agents a refusal offers, from this plugin's own agent files: the ones
 // that fix both settings, cheapest model first.
-export function routesOf(agents: readonly { name: string; description: string; definition: Definition }[]): Route[] {
+export function routesOf(agents: readonly Agent[]): Route[] {
   const tier = (model: string): number => {
     const at = MODEL_ORDER.indexOf(model)
     return at === -1 ? MODEL_ORDER.length : at
@@ -113,20 +151,31 @@ export function pluginType(type: string): { plugin: string; folders: string[]; n
   return { plugin, folders: rest, name }
 }
 
+// Where the session folder is in its repository, as git reports it: the
+// repository's root, and the folders from the root down to the session folder.
+// git resolves symbolic links in both, so they hold however the session's own
+// path is spelled.
+export type Repo = { root: string; below: string[] }
+
+// The repository in what `git rev-parse --show-toplevel --show-prefix` printed:
+// the root on the first line, and on the second the session folder's path below
+// it with a closing slash, which is an empty line at the root. Throws on output
+// with no root.
+export function repoOf(stdout: string): Repo {
+  const [root = '', prefix = ''] = stdout.split(/\r?\n/)
+  if (root === '') throw new Error('git printed no repository root')
+  return { root, below: prefix.split('/').filter(part => part !== '') }
+}
+
 // The folders whose `.claude/agents` Claude Code reads for a session in `cwd`:
-// each one from `cwd` up to the repository's root, nearest first. Outside a
-// repository, or when `cwd` is not under `root`, `cwd` alone.
-export function projectDirs(cwd: string, root: string | undefined): string[] {
-  const start = cwd.replace(/\/+$/, '') || '/'
-  const top = root?.replace(/\/+$/, '')
-  if (top === undefined || top === '' || !(start === top || start.startsWith(`${top}/`))) return [start]
-  const dirs = [start]
-  let dir = start
-  while (dir !== top) {
-    dir = dir.slice(0, dir.lastIndexOf('/')) || '/'
-    dirs.push(dir)
-  }
-  return dirs
+// each one from the session folder up to the repository's root, nearest first.
+// Outside a repository, `cwd` alone.
+export function projectDirs(cwd: string, repo: Repo | undefined): string[] {
+  const trimmed = (path: string): string => path.replace(/\/+$/, '')
+  if (repo === undefined) return [trimmed(cwd) || '/']
+  const root = trimmed(repo.root)
+  const dirs = repo.below.map((_, index) => [root, ...repo.below.slice(0, repo.below.length - index)].join('/'))
+  return [...dirs, root || '/']
 }
 
 // The install folders of a plugin, from the text of Claude Code's
@@ -160,7 +209,8 @@ function routeLines(plugin: string, routes: readonly Route[]): string {
 }
 
 const EFFORTS =
-  'Effort: "medium" for ordinary work, "high" for bug fixes and edge-case-heavy work, "low" for a batch a script can check.'
+  `An effort is one of ${EFFORT_LEVELS.join(', ')}: "medium" for ordinary work, "high" for bug fixes and edge-case-heavy work, ` +
+  `"low" for a batch a script can check.`
 
 // The refusal for a call whose agent type was found and leaves `missing` open.
 export function denyMissing(plugin: string, type: string, missing: readonly Setting[], routes: readonly Route[]): string {

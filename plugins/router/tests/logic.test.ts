@@ -2,7 +2,6 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import {
   BUILT_IN,
-  agentOf,
   denyFailed,
   denyMissing,
   denyUnknown,
@@ -11,9 +10,12 @@ import {
   installPaths,
   isFork,
   openIn,
+  pluginAgentOf,
   pluginType,
   projectDirs,
+  repoOf,
   routesOf,
+  standaloneAgentOf,
   typeOf,
 } from '../hooks/logic'
 
@@ -41,6 +43,14 @@ describe('what a call leaves open', () => {
     expect(openIn({ model: '', effort: '  ' })).toEqual(['model', 'effort'])
     expect(openIn({ model: null, effort: undefined })).toEqual(['model', 'effort'])
     expect(openIn({ model: true, effort: {} })).toEqual(['model', 'effort'])
+    expect(openIn({ model: 3, effort: 2 })).toEqual(['model', 'effort'])
+  })
+
+  test('inherit is no model, and a word that is no level is no effort', async () => {
+    expect(openIn({ model: 'inherit', effort: 'hgh' })).toEqual(['model', 'effort'])
+    expect(openIn({ model: 'haiku', effort: 'High' })).toEqual(['effort'])
+    expect(openIn({ model: 'claude-opus-5-5', effort: ' max ' })).toEqual([])
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) expect(openIn({ model: 'haiku', effort })).toEqual([])
   })
 
   test('the type is the one named, else general-purpose', async () => {
@@ -68,11 +78,17 @@ describe('what a call leaves open', () => {
 })
 
 describe('built-in types', () => {
-  test('the four that inherit fix nothing, and the two helpers fix a model alone', async () => {
-    for (const type of ['general-purpose', 'Explore', 'Plan', 'claude']) expect(BUILT_IN[type]).toEqual({})
-    expect(BUILT_IN['statusline-setup']).toEqual({ model: 'sonnet' })
-    expect(BUILT_IN['claude-code-guide']).toEqual({ model: 'haiku' })
-    expect(BUILT_IN.scout).toBeUndefined()
+  test('the four that inherit fix nothing, and the three helpers fix a model alone', async () => {
+    for (const type of ['general-purpose', 'Explore', 'Plan', 'claude']) expect(BUILT_IN.get(type)).toEqual({})
+    expect(BUILT_IN.get('statusline-setup')).toEqual({ model: 'sonnet' })
+    expect(BUILT_IN.get('claude-code-guide')).toEqual({ model: 'haiku' })
+    expect(BUILT_IN.get('web-fetch')).toEqual({ model: 'haiku' })
+  })
+
+  test('any other name is no built-in type, one every object answers to included', async () => {
+    expect(BUILT_IN.get('scout')).toBeUndefined()
+    expect(BUILT_IN.get('constructor')).toBeUndefined()
+    expect(BUILT_IN.get('toString')).toBeUndefined()
   })
 })
 
@@ -109,28 +125,45 @@ describe('frontmatter', () => {
   })
 })
 
-describe('agentOf', () => {
-  test('gives the name, the description and what the file fixes', async () => {
-    expect(agentOf(SCOUT, 'scout.md')).toEqual({
-      name: 'scout',
-      description: 'Finds files and reads logs. It edits no code.',
-      definition: { model: 'haiku', effort: 'medium' },
-    })
+describe('an agent file', () => {
+  const scout = { name: 'scout', description: 'Finds files and reads logs. It edits no code.', definition: { model: 'haiku', effort: 'medium' } }
+
+  test('gives the name, the description and what the file fixes, wherever it is kept', async () => {
+    expect(pluginAgentOf(SCOUT, 'scout.md')).toEqual(scout)
+    expect(standaloneAgentOf(SCOUT)).toEqual(scout)
   })
 
-  test('the name falls back to the file\'s', async () => {
-    expect(agentOf('---\nmodel: sonnet\n---\n', 'security.md').name).toBe('security')
-    expect(agentOf('no frontmatter', 'notes.md')).toEqual({ name: 'notes', description: '', definition: {} })
+  test('a plugin\'s file with no name goes by the file\'s', async () => {
+    expect(pluginAgentOf('---\nmodel: sonnet\n---\n', 'security.md').name).toBe('security')
+    expect(pluginAgentOf('no frontmatter', 'notes.md')).toEqual({ name: 'notes', description: '', definition: {} })
   })
 
-  test('inherit, an empty value and a missing key fix nothing', async () => {
-    expect(agentOf('---\nname: a\nmodel: inherit\neffort: high\n---\n', 'a.md').definition).toEqual({ effort: 'high' })
-    expect(agentOf('---\nname: a\nmodel:\neffort: ""\n---\n', 'a.md').definition).toEqual({})
-    expect(agentOf('---\nname: a\n---\n', 'a.md').definition).toEqual({})
+  test('a project or user file with no name or no description is no agent', async () => {
+    expect(standaloneAgentOf('---\ndescription: Notes.\nmodel: sonnet\neffort: low\n---\n')).toBeUndefined()
+    expect(standaloneAgentOf('---\nname: bare\nmodel: sonnet\neffort: low\n---\n')).toBeUndefined()
+    expect(standaloneAgentOf('---\nname: ""\ndescription: Empty name.\n---\n')).toBeUndefined()
+    expect(standaloneAgentOf('no frontmatter')).toBeUndefined()
+  })
+
+  test('a project or user file with a name Claude Code refuses is no agent', async () => {
+    const named = (name: string) => standaloneAgentOf(`---\nname: ${name}\ndescription: Named.\n---\n`)
+    expect(named('-dash')).toBeUndefined()
+    expect(named('my:agent')).toBeUndefined()
+    expect(named('a'.repeat(257))).toBeUndefined()
+    expect(named('a'.repeat(256))?.name).toHaveLength(256)
+    expect(named('reviewer-v2')?.name).toBe('reviewer-v2')
+  })
+
+  test('inherit, an empty value, a missing key and a word that is no level fix nothing', async () => {
+    expect(pluginAgentOf('---\nname: a\nmodel: inherit\neffort: high\n---\n', 'a.md').definition).toEqual({ effort: 'high' })
+    expect(pluginAgentOf('---\nname: a\nmodel:\neffort: ""\n---\n', 'a.md').definition).toEqual({})
+    expect(pluginAgentOf('---\nname: a\n---\n', 'a.md').definition).toEqual({})
+    expect(pluginAgentOf('---\nname: a\nmodel: opus\neffort: hgh\n---\n', 'a.md').definition).toEqual({ model: 'opus' })
+    expect(standaloneAgentOf('---\nname: a\ndescription: A.\nmodel: inherit\neffort: 3\n---\n')?.definition).toEqual({})
   })
 
   test('a full model id counts as a model', async () => {
-    expect(agentOf('---\nname: a\nmodel: claude-opus-5-5\n---\n', 'a.md').definition).toEqual({ model: 'claude-opus-5-5' })
+    expect(pluginAgentOf('---\nname: a\nmodel: claude-opus-5-5\n---\n', 'a.md').definition).toEqual({ model: 'claude-opus-5-5' })
   })
 })
 
@@ -148,16 +181,40 @@ describe('pluginType', () => {
   })
 })
 
-describe('projectDirs', () => {
-  test('goes from the session folder up to the repository root, nearest first', async () => {
-    expect(projectDirs('/work/repo/packages/api', '/work/repo')).toEqual(['/work/repo/packages/api', '/work/repo/packages', '/work/repo'])
-    expect(projectDirs('/work/repo', '/work/repo')).toEqual(['/work/repo'])
-    expect(projectDirs('/work/repo/', '/work/repo/')).toEqual(['/work/repo'])
+describe('the repository git reports', () => {
+  // What `git rev-parse --show-toplevel --show-prefix` printed on git 2.50.1,
+  // with the root's path shortened: at the root, two folders down, and from a
+  // folder that is a link to those two folders down.
+  const AT_ROOT = '/work/repo\n\n'
+  const TWO_DOWN = '/work/repo\npackages/api/\n'
+
+  test('gives the root and the folders down to the session folder', async () => {
+    expect(repoOf(AT_ROOT)).toEqual({ root: '/work/repo', below: [] })
+    expect(repoOf(TWO_DOWN)).toEqual({ root: '/work/repo', below: ['packages', 'api'] })
+    expect(repoOf('C:/work/repo\r\nsrc/\r\n')).toEqual({ root: 'C:/work/repo', below: ['src'] })
   })
 
-  test('outside a repository, or under another root, it is the session folder alone', async () => {
+  test('output with no root throws', async () => {
+    expect(() => repoOf('')).toThrow('no repository root')
+    expect(() => repoOf('\npackages/api/\n')).toThrow('no repository root')
+  })
+})
+
+describe('projectDirs', () => {
+  test('goes from the session folder up to the repository root, nearest first', async () => {
+    expect(projectDirs('/work/repo/packages/api', { root: '/work/repo', below: ['packages', 'api'] })).toEqual(['/work/repo/packages/api', '/work/repo/packages', '/work/repo'])
+    expect(projectDirs('/work/repo', { root: '/work/repo', below: [] })).toEqual(['/work/repo'])
+    expect(projectDirs('/work/repo/', { root: '/work/repo/', below: [] })).toEqual(['/work/repo'])
+    expect(projectDirs('/src', { root: '/', below: ['src'] })).toEqual(['/src', '/'])
+  })
+
+  test('the folders are the ones git names, however the session folder is spelled', async () => {
+    expect(projectDirs('/work/link', { root: '/work/repo', below: ['packages', 'api'] })).toEqual(['/work/repo/packages/api', '/work/repo/packages', '/work/repo'])
+  })
+
+  test('outside a repository it is the session folder alone', async () => {
     expect(projectDirs('/work/loose', undefined)).toEqual(['/work/loose'])
-    expect(projectDirs('/work/repo-two/src', '/work/repo')).toEqual(['/work/repo-two/src'])
+    expect(projectDirs('/work/loose/', undefined)).toEqual(['/work/loose'])
     expect(projectDirs('/', undefined)).toEqual(['/'])
   })
 })
@@ -239,6 +296,7 @@ describe('the refusals', () => {
     const text = denyMissing('router', 'claude-code-guide', ['effort'], [])
     expect(text).toContain('sets no effort, and neither does its agent type `claude-code-guide`')
     expect(text).toContain('Call it again with `effort` on the call')
+    expect(text).toContain('An effort is one of low, medium, high, xhigh, max')
     expect(text).toContain('"high" for bug fixes')
     expect(text).not.toContain('`router:')
   })

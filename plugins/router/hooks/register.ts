@@ -2,7 +2,6 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import {
   BUILT_IN,
-  agentOf,
   denyFailed,
   denyMissing,
   denyUnknown,
@@ -10,12 +9,15 @@ import {
   installPaths,
   isFork,
   openIn,
+  pluginAgentOf,
   pluginType,
   projectDirs,
+  repoOf,
   routesOf,
+  standaloneAgentOf,
   typeOf,
 } from './logic'
-import type { Definition, Route } from './logic'
+import type { Definition, Repo, Route } from './logic'
 
 type Engine = EngineInterface
 
@@ -34,21 +36,26 @@ const configDir = async ($: Engine): Promise<string> => {
   return `${home}/.claude`
 }
 
-// The repository root above `cwd`, or undefined outside a repository.
-const repoRoot = async ($: Engine, cwd: string): Promise<string | undefined> => {
-  const found = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { cwd })
-  const root = found.stdout.trim()
-  return found.exitCode === 0 && root !== '' ? root : undefined
+// Where `cwd` is in its repository, or undefined outside one, which is how a
+// git that exits with an error is read.
+const repoAt = async ($: Engine, cwd: string): Promise<Repo | undefined> => {
+  const found = await $.process.run(['git', 'rev-parse', '--show-toplevel', '--show-prefix'], { cwd })
+  return found.exitCode === 0 ? repoOf(found.stdout) : undefined
 }
 
+// Where a folder of agent files is: a plugin's `agents`, whose subfolders are
+// part of the type's name, or a `.claude/agents` of a project or of the user,
+// which is searched to the bottom.
+type Scope = 'plugin' | 'standalone'
+
 // The definition of the agent called `name` among the `.md` files of `dir`, and
-// of its subfolders when `deep`. Undefined when `dir` is missing or has none.
-// A link is not followed.
+// for a standalone folder among those of its subfolders. Undefined when `dir`
+// is missing or has none. A link is not followed.
 const findIn = async (
   $: Engine,
   dir: string,
   name: string,
-  deep: boolean,
+  scope: Scope,
   budget: Budget,
 ): Promise<Definition | undefined> => {
   if (!(await $.fs.exists(dir))) return undefined
@@ -57,13 +64,14 @@ const findIn = async (
     if (entry.kind !== 'file' || !entry.name.endsWith('.md')) continue
     budget.left -= 1
     if (budget.left < 0) throw new Error(`more than ${MAX_FILES} agent files to read`)
-    const agent = agentOf(await $.fs.read(`${dir}/${entry.name}`), entry.name)
-    if (agent.name === name) return agent.definition
+    const text = await $.fs.read(`${dir}/${entry.name}`)
+    const agent = scope === 'plugin' ? pluginAgentOf(text, entry.name) : standaloneAgentOf(text)
+    if (agent?.name === name) return agent.definition
   }
-  if (!deep) return undefined
+  if (scope === 'plugin') return undefined
   for (const entry of entries) {
     if (entry.kind !== 'dir') continue
-    const found = await findIn($, `${dir}/${entry.name}`, name, deep, budget)
+    const found = await findIn($, `${dir}/${entry.name}`, name, scope, budget)
     if (found !== undefined) return found
   }
   return undefined
@@ -87,19 +95,19 @@ const definitionOf = async ($: Engine, type: string): Promise<Definition | undef
   if (scoped !== undefined) {
     for (const root of await pluginRoots($, scoped.plugin)) {
       const dir = [root, 'agents', ...scoped.folders].join('/')
-      const found = await findIn($, dir, scoped.name, false, budget)
+      const found = await findIn($, dir, scoped.name, 'plugin', budget)
       if (found !== undefined) return found
     }
     return undefined
   }
 
   const cwd = await $.session.cwd()
-  for (const dir of projectDirs(cwd, await repoRoot($, cwd))) {
-    const found = await findIn($, `${dir}/.claude/agents`, type, true, budget)
+  for (const dir of projectDirs(cwd, await repoAt($, cwd))) {
+    const found = await findIn($, `${dir}/.claude/agents`, type, 'standalone', budget)
     if (found !== undefined) return found
   }
-  const own = await findIn($, `${await configDir($)}/agents`, type, true, budget)
-  return own ?? BUILT_IN[type]
+  const users = await findIn($, `${await configDir($)}/agents`, type, 'standalone', budget)
+  return users ?? BUILT_IN.get(type)
 }
 
 // This plugin's own agents, for a refusal to offer.
@@ -107,7 +115,7 @@ const ownRoutes = async ($: Engine): Promise<Route[]> => {
   const dir = `${$.plugin.root}/agents`
   const agents = []
   for (const entry of await $.fs.list(dir)) {
-    if (entry.kind === 'file' && entry.name.endsWith('.md')) agents.push(agentOf(await $.fs.read(`${dir}/${entry.name}`), entry.name))
+    if (entry.kind === 'file' && entry.name.endsWith('.md')) agents.push(pluginAgentOf(await $.fs.read(`${dir}/${entry.name}`), entry.name))
   }
   return routesOf(agents)
 }

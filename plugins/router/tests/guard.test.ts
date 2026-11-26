@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, test } from 'claude-code/testing'
 import type { On, ProcessRunResult } from 'claude-code'
 
 const HOME = '/Users/me'
@@ -24,13 +24,20 @@ const installed = (plugins: Record<string, string[]>) =>
 
 type World = {
   cwd: string
+  // The session folder with its symbolic links resolved, which is where git
+  // says it is. Undefined when `cwd` has none.
+  realCwd: string | undefined
   // The repository root git reports; undefined outside a repository.
   root: string | undefined
   env: Record<string, string>
   files: Record<string, string>
+  // The files that are symbolic links.
+  links: string[]
   // What each dependency does when asked: answer, or reject.
   isGitBroken: boolean
   isCwdBroken: boolean
+  isEnvBroken: boolean
+  brokenExists: string[]
   brokenLists: string[]
   brokenReads: string[]
   // What the test saw.
@@ -46,33 +53,46 @@ const ok = (stdout: string, exitCode = 0): { value: ProcessRunResult } => ({
 function setup(on: On, overrides: Partial<World> = {}): World {
   const world: World = {
     cwd: REPO,
+    realCwd: undefined,
     root: REPO,
     env: { HOME },
     files: { ...SHIPPED },
+    links: [],
     isGitBroken: false,
     isCwdBroken: false,
+    isEnvBroken: false,
+    brokenExists: [],
     brokenLists: [],
     brokenReads: [],
     ran: [],
     asked: [],
     ...overrides,
   }
-  // The plugin's own folder is a real path that differs per machine.
+  // The plugin's own folder is a real path that differs per machine. Its agents
+  // are in `agents` right under it, so a path that puts them anywhere else is
+  // left as it is and finds no file.
   const spelled = (path: string) =>
-    path.startsWith(`${HOME}/`) || path.startsWith('/work/') || path.startsWith('/etc/') ? path : path.replace(/^.*\/agents(?=\/|$)/, `${OWN}/agents`)
+    path.startsWith(`${HOME}/`) || path.startsWith('/work/') || path.startsWith('/etc/') ? path : path.replace(/^.*\/router\/agents(?=\/|$)/, `${OWN}/agents`)
   const isDir = (path: string) => Object.keys(world.files).some(file => file.startsWith(`${path}/`))
 
-  mock.env(on, world.env)
+  on('env.get', (_, e) => (world.isEnvBroken ? { deny: 'no environment' } : { value: world.env[e.name] }))
   on('session.cwd', () => (world.isCwdBroken ? { deny: 'no session folder' } : { value: world.cwd }))
   on('process.run', (_, e) => {
-    if (e.argv.join(' ') !== 'git rev-parse --show-toplevel') throw new Error(`unexpected command: ${e.argv.join(' ')}`)
+    const command = e.argv.join(' ')
+    if (command !== 'git rev-parse --show-toplevel --show-prefix') return { deny: `unexpected command: ${command}` }
     world.asked.push(`git ${e.init?.cwd ?? ''}`)
     if (world.isGitBroken) return { deny: 'git is gone' }
-    return world.root === undefined ? ok('', 128) : ok(`${world.root}\n`)
+    if (world.root === undefined) return ok('', 128)
+    // git prints the root, then the folder's path below it with a closing slash,
+    // which is an empty line at the root. Both have links resolved.
+    const at = world.realCwd ?? world.cwd
+    const below = at === world.root ? '' : `${at.slice(world.root.length + 1)}/`
+    return ok(`${world.root}\n${below}\n`)
   })
   on('fs.exists', (_, e) => {
     const path = spelled(e.path)
     world.asked.push(`exists ${path}`)
+    if (world.brokenExists.includes(path)) return { deny: 'EACCES' }
     return { value: path in world.files || isDir(path) }
   })
   on('fs.list', (_, e) => {
@@ -83,7 +103,9 @@ function setup(on: On, overrides: Partial<World> = {}): World {
     const names = new Set(Object.keys(world.files).filter(file => file.startsWith(`${path}/`)).map(file => file.slice(path.length + 1)))
     const entries = new Map<string, 'file' | 'dir'>()
     for (const name of names) entries.set(name.split('/')[0] ?? '', name.includes('/') ? 'dir' : 'file')
-    return { value: [...entries].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 0, isLink: false })) }
+    // A link is listed as kind `other`, whatever it leads to.
+    const isLink = (name: string) => world.links.includes(`${path}/${name}`)
+    return { value: [...entries].map(([name, kind]) => ({ name, kind: isLink(name) ? ('other' as const) : kind, size: 1, mtimeMs: 0, isLink: isLink(name) })) }
   })
   on('fs.read', (_, e) => {
     const path = spelled(e.path)
@@ -104,6 +126,8 @@ type Caller = { tool: { call: (input: never) => Promise<unknown> } }
 
 // What the model reads when the Agent call was refused, else undefined.
 async function refusal($: Caller, input: Record<string, unknown> = {}): Promise<string | undefined> {
+  // Two casts: the tests send inputs the Agent tool's own type refuses, such as
+  // a call with no type, and the answer's type has no `deny` or `text` to read.
   const done = (await $.tool.call({ tool: 'Agent', description: 'echo probe', prompt: 'Run: echo router-probe.', ...input } as never)) as Called
   return done.deny ?? (done.isError ? done.text : undefined)
 }
@@ -319,6 +343,95 @@ test('an installed plugin\'s agent is read from its install folder, subfolders i
   expect(world.ran.map(call => call.subagent_type)).toEqual(['acme:auditor', 'acme:review:security'])
 })
 
+test('the built-in web-fetch type has a model of its own and needs only an effort', async ($, on) => {
+  const world = setup(on)
+
+  expect(await refusal($, { subagent_type: 'web-fetch' })).toContain('sets no effort, and neither does its agent type `web-fetch`')
+  expect(await refusal($, { subagent_type: 'web-fetch', effort: 'low' })).toBeUndefined()
+
+  expect(world.ran).toHaveLength(1)
+})
+
+test('a project or user file with no name is documentation, as it is to Claude Code', async ($, on) => {
+  const world = setup(on, {
+    files: {
+      ...SHIPPED,
+      [`${REPO}/.claude/agents/Explore.md`]: agent({ description: 'Cheap search.', model: 'haiku', effort: 'low' }),
+      [`${HOME}/.claude/agents/notes.md`]: agent({ description: 'Notes.', model: 'haiku', effort: 'low' }),
+    },
+  })
+
+  // The built-in Explore is what would run, on the session's model.
+  expect(await refusal($, { subagent_type: 'Explore' })).toContain('sets no model and no effort, and neither does its agent type `Explore`')
+  expect(await refusal($, { subagent_type: 'notes' })).toContain('could not be found')
+
+  expect(world.ran).toEqual([])
+})
+
+test('a project or user file Claude Code skips for its name or its missing description fixes nothing', async ($, on) => {
+  const world = setup(on, {
+    files: {
+      ...SHIPPED,
+      [`${REPO}/.claude/agents/bare.md`]: agent({ name: 'bare', model: 'opus', effort: 'high' }),
+      [`${REPO}/.claude/agents/dash.md`]: agent({ name: '-dash', description: 'Dash.', model: 'opus', effort: 'high' }),
+    },
+  })
+
+  expect(await refusal($, { subagent_type: 'bare' })).toContain('could not be found')
+  expect(await refusal($, { subagent_type: '-dash' })).toContain('could not be found')
+
+  expect(world.ran).toEqual([])
+})
+
+test('a value that is no effort level, or inherit as the model, sets nothing', async ($, on) => {
+  const world = setup(on, {
+    files: { ...SHIPPED, [`${REPO}/.claude/agents/typo.md`]: agent({ name: 'typo', description: 'Typo.', model: 'opus', effort: 'hgh' }) },
+  })
+
+  expect(await refusal($, { subagent_type: 'typo' })).toContain('sets no effort, and neither does its agent type `typo`')
+  expect(await refusal($, { subagent_type: 'general-purpose', model: 'haiku', effort: 'hgh' })).toContain('sets no effort, and neither')
+  expect(await refusal($, { subagent_type: 'general-purpose', model: 'inherit', effort: 'low' })).toContain('sets no model, and neither')
+
+  expect(world.ran).toEqual([])
+})
+
+test('a session folder reached through a link still finds the agents further up the repository', async ($, on) => {
+  const world = setup(on, {
+    cwd: '/work/link',
+    realCwd: `${REPO}/packages/api`,
+    files: {
+      ...SHIPPED,
+      [`${REPO}/.claude/agents/auditor.md`]: agent({ name: 'auditor', description: 'Audits.', model: 'opus', effort: 'high' }),
+      [`${REPO}/packages/api/.claude/agents/tester.md`]: agent({ name: 'tester', description: 'Tests.', model: 'sonnet', effort: 'medium' }),
+    },
+  })
+
+  expect(await refusal($, { subagent_type: 'auditor' })).toBeUndefined()
+  expect(await refusal($, { subagent_type: 'tester' })).toBeUndefined()
+
+  expect(world.ran.map(call => call.subagent_type)).toEqual(['auditor', 'tester'])
+})
+
+test('an agent file that is a symbolic link is not read', async ($, on) => {
+  const linked = `${HOME}/.claude/agents/linked.md`
+  const world = setup(on, {
+    files: { ...SHIPPED, [linked]: agent({ name: 'linked', description: 'Linked.', model: 'opus', effort: 'high' }) },
+    links: [linked],
+  })
+
+  expect(await refusal($, { subagent_type: 'linked' })).toContain('could not be found')
+
+  expect(world.asked).not.toContain(`read ${linked}`)
+  expect(world.ran).toEqual([])
+})
+
+test('a type named like a property every object has is unknown, like any other', async ($, on) => {
+  const world = setup(on)
+
+  expect(await refusal($, { subagent_type: 'constructor' })).toContain('the definition of its agent type `constructor` could not be found')
+  expect(world.ran).toEqual([])
+})
+
 // --------------------------------------------------- when it can't tell
 
 test('a type with no definition it can read is refused, with what to pass', async ($, on) => {
@@ -365,6 +478,20 @@ test('an agent file it can\'t read refuses the call', async ($, on) => {
   })
 
   expect(await refusal($, { subagent_type: 'auditor' })).toContain('failed')
+  expect(world.ran).toEqual([])
+})
+
+test('a folder whose existence can\'t be checked refuses the call', async ($, on) => {
+  const world = setup(on, { brokenExists: [`${REPO}/.claude/agents`] })
+
+  expect(await refusal($, { subagent_type: 'Explore' })).toContain("router: the check of this Agent call's model and effort failed")
+  expect(world.ran).toEqual([])
+})
+
+test('an environment that can\'t be read refuses the call', async ($, on) => {
+  const world = setup(on, { isEnvBroken: true })
+
+  expect(await refusal($, { subagent_type: 'Explore' })).toContain("router: the check of this Agent call's model and effort failed")
   expect(world.ran).toEqual([])
 })
 
