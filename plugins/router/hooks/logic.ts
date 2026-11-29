@@ -162,10 +162,15 @@ export type Repo = { root: string; below: string[] }
 // it with a closing slash, which is an empty line at the root. Throws on output
 // with no root.
 export function repoOf(stdout: string): Repo {
-  const [root = '', prefix = ''] = stdout.split(/\r?\n/)
+  const [root = '', prefix = ''] = stdout.split('\n')
   if (root === '') throw new Error('git printed no repository root')
   return { root, below: prefix.split('/').filter(part => part !== '') }
 }
+
+// Whether a git that exited with an error said the folder is outside any
+// repository, from what it printed on stderr. Any other error leaves the check
+// unable to tell where the session is.
+export const isOutsideRepo = (stderr: string): boolean => /not a git repository/i.test(stderr)
 
 // The folders whose `.claude/agents` Claude Code reads for a session in `cwd`:
 // each one from the session folder up to the repository's root, nearest first.
@@ -182,7 +187,13 @@ export function projectDirs(cwd: string, repo: Repo | undefined): string[] {
 // installed_plugins.json: every `installPath` under a `<plugin>@<marketplace>`
 // key. Empty when the plugin is not there. Throws on text that is not that file.
 export function installPaths(json: string, plugin: string): string[] {
-  const plugins = fieldOf(JSON.parse(json), 'plugins')
+  let file: unknown
+  try {
+    file = JSON.parse(json)
+  } catch {
+    throw new Error('installed_plugins.json is not JSON')
+  }
+  const plugins = fieldOf(file, 'plugins')
   if (typeof plugins !== 'object' || plugins === null) throw new Error('installed_plugins.json has no "plugins" object')
   const paths: string[] = []
   for (const [key, installs] of Object.entries(plugins)) {
@@ -193,6 +204,21 @@ export function installPaths(json: string, plugin: string): string[] {
     }
   }
   return paths
+}
+
+// What a plugin's agent fixes when the plugin is installed in several folders.
+// The check doesn't work out which folder this session loaded, so a setting
+// counts only when the agent fixes it in every folder that has it. Undefined
+// when no folder has the agent.
+export function fixedByAll(definitions: readonly Definition[]): Definition | undefined {
+  const [first] = definitions
+  if (first === undefined) return undefined
+  const fixed: Definition = {}
+  for (const setting of SETTINGS) {
+    const value = first[setting]
+    if (value !== undefined && definitions.every(definition => definition[setting] !== undefined)) fixed[setting] = value
+  }
+  return fixed
 }
 
 function fieldOf(value: unknown, key: string): unknown {

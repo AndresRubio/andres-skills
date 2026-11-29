@@ -33,6 +33,9 @@ type World = {
   files: Record<string, string>
   // The files that are symbolic links.
   links: string[]
+  // What git prints on stderr when it exits with an error for a reason other
+  // than a folder outside any repository. Undefined when it has none.
+  gitError: string | undefined
   // What each dependency does when asked: answer, or reject.
   isGitBroken: boolean
   isCwdBroken: boolean
@@ -45,9 +48,13 @@ type World = {
   asked: string[]
 }
 
-const ok = (stdout: string, exitCode = 0): { value: ProcessRunResult } => ({
-  value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+const ran = (exitCode: number, stdout: string, stderr: string): { value: ProcessRunResult } => ({
+  value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false },
 })
+
+// What git 2.50.1 printed on stderr, with exit code 128, for the command below
+// in a folder outside any repository.
+const NOT_A_REPO = 'fatal: not a git repository (or any of the parent directories): .git\n'
 
 // Stands for the engine, git and the file system beneath the plugin.
 function setup(on: On, overrides: Partial<World> = {}): World {
@@ -58,6 +65,7 @@ function setup(on: On, overrides: Partial<World> = {}): World {
     env: { HOME },
     files: { ...SHIPPED },
     links: [],
+    gitError: undefined,
     isGitBroken: false,
     isCwdBroken: false,
     isEnvBroken: false,
@@ -68,9 +76,9 @@ function setup(on: On, overrides: Partial<World> = {}): World {
     asked: [],
     ...overrides,
   }
-  // The plugin's own folder is a real path that differs per machine. Its agents
-  // are in `agents` right under it, so a path that puts them anywhere else is
-  // left as it is and finds no file.
+  // The plugin's own folder is a real path that differs per machine, so its
+  // agents folder is told by how the path ends: `router/agents`, the folder the
+  // tests run from. Any path that ends that way is read as the plugin's own.
   const spelled = (path: string) =>
     path.startsWith(`${HOME}/`) || path.startsWith('/work/') || path.startsWith('/etc/') ? path : path.replace(/^.*\/router\/agents(?=\/|$)/, `${OWN}/agents`)
   const isDir = (path: string) => Object.keys(world.files).some(file => file.startsWith(`${path}/`))
@@ -82,12 +90,13 @@ function setup(on: On, overrides: Partial<World> = {}): World {
     if (command !== 'git rev-parse --show-toplevel --show-prefix') return { deny: `unexpected command: ${command}` }
     world.asked.push(`git ${e.init?.cwd ?? ''}`)
     if (world.isGitBroken) return { deny: 'git is gone' }
-    if (world.root === undefined) return ok('', 128)
+    if (world.gitError !== undefined) return ran(128, '', world.gitError)
+    if (world.root === undefined) return ran(128, '', NOT_A_REPO)
     // git prints the root, then the folder's path below it with a closing slash,
     // which is an empty line at the root. Both have links resolved.
     const at = world.realCwd ?? world.cwd
     const below = at === world.root ? '' : `${at.slice(world.root.length + 1)}/`
-    return ok(`${world.root}\n${below}\n`)
+    return ran(0, `${world.root}\n${below}\n`, '')
   })
   on('fs.exists', (_, e) => {
     const path = spelled(e.path)
@@ -343,6 +352,27 @@ test('an installed plugin\'s agent is read from its install folder, subfolders i
   expect(world.ran.map(call => call.subagent_type)).toEqual(['acme:auditor', 'acme:review:security'])
 })
 
+test('a plugin installed in two folders fixes only what its agent fixes in both', async ($, on) => {
+  const first = `${CACHE}/market/acme/1.0.0`
+  const second = `${CACHE}/other/acme/0.9.0`
+  const world = setup(on, {
+    files: {
+      ...SHIPPED,
+      [INSTALLED]: installed({ 'acme@market': [first], 'acme@other': [second] }),
+      [`${first}/agents/auditor.md`]: agent({ name: 'auditor', description: 'Audits.', model: 'opus', effort: 'high' }),
+      [`${second}/agents/auditor.md`]: agent({ name: 'auditor', description: 'Audits.', model: 'opus' }),
+      // In one install alone, so that install is the one a session would run it from.
+      [`${first}/agents/only-here.md`]: agent({ name: 'only-here', description: 'Here.', model: 'opus', effort: 'high' }),
+    },
+  })
+
+  expect(await refusal($, { subagent_type: 'acme:auditor' })).toContain('sets no effort, and neither does its agent type `acme:auditor`')
+  expect(await refusal($, { subagent_type: 'acme:auditor', effort: 'high' })).toBeUndefined()
+  expect(await refusal($, { subagent_type: 'acme:only-here' })).toBeUndefined()
+
+  expect(world.ran.map(call => call.subagent_type)).toEqual(['acme:auditor', 'acme:only-here'])
+})
+
 test('the built-in web-fetch type has a model of its own and needs only an effort', async ($, on) => {
   const world = setup(on)
 
@@ -465,7 +495,7 @@ test('a folder it can\'t list refuses the call', async ($, on) => {
 
   const refused = await refusal($, { subagent_type: 'auditor' })
 
-  expect(refused).toContain("router: the check of this Agent call's model and effort failed")
+  expect(refused).toContain("router: the check of this Agent call's model and effort failed (router: $.fs.list: EACCES)")
   expect(refused).toContain('with `model` and `effort` on the call')
   expect(await refusal($, { subagent_type: 'auditor', model: 'opus', effort: 'high' })).toBeUndefined()
   expect(world.ran).toHaveLength(1)
@@ -477,59 +507,64 @@ test('an agent file it can\'t read refuses the call', async ($, on) => {
     brokenReads: [`${HOME}/.claude/agents/auditor.md`],
   })
 
-  expect(await refusal($, { subagent_type: 'auditor' })).toContain('failed')
+  expect(await refusal($, { subagent_type: 'auditor' })).toContain('failed (router: $.fs.read: ENOENT)')
   expect(world.ran).toEqual([])
 })
 
 test('a folder whose existence can\'t be checked refuses the call', async ($, on) => {
   const world = setup(on, { brokenExists: [`${REPO}/.claude/agents`] })
 
-  expect(await refusal($, { subagent_type: 'Explore' })).toContain("router: the check of this Agent call's model and effort failed")
+  expect(await refusal($, { subagent_type: 'Explore' })).toContain("router: the check of this Agent call's model and effort failed (router: $.fs.exists: EACCES)")
   expect(world.ran).toEqual([])
 })
 
 test('an environment that can\'t be read refuses the call', async ($, on) => {
   const world = setup(on, { isEnvBroken: true })
 
-  expect(await refusal($, { subagent_type: 'Explore' })).toContain("router: the check of this Agent call's model and effort failed")
+  expect(await refusal($, { subagent_type: 'Explore' })).toContain("router: the check of this Agent call's model and effort failed (router: $.env.get: no environment)")
   expect(world.ran).toEqual([])
 })
 
-test('git failing refuses the call', async ($, on) => {
+test('git failing to run refuses the call', async ($, on) => {
   const gitGone = setup(on, { isGitBroken: true })
-  expect(await refusal($, { subagent_type: 'Explore' })).toContain('failed')
+  expect(await refusal($, { subagent_type: 'Explore' })).toContain('failed (router: $.process.run: git is gone)')
   expect(gitGone.ran).toEqual([])
+})
+
+test('git exiting with an error that is not "outside a repository" refuses the call', async ($, on) => {
+  // Any other reason git gives; the text is made up, since only its not being NOT_A_REPO counts.
+  const world = setup(on, { gitError: 'fatal: something else went wrong\n' })
+
+  expect(await refusal($, { subagent_type: 'Explore' })).toContain(`failed (git rev-parse failed in ${REPO}: fatal: something else went wrong)`)
+  expect(world.ran).toEqual([])
 })
 
 test('a session folder that can\'t be read refuses the call', async ($, on) => {
   const world = setup(on, { isCwdBroken: true })
 
-  expect(await refusal($, { subagent_type: 'Explore' })).toContain('failed')
+  expect(await refusal($, { subagent_type: 'Explore' })).toContain('failed (router: $.session.cwd: no session folder)')
   expect(world.ran).toEqual([])
 })
 
 test('with HOME unset the user\'s folder can\'t be found, and the call is refused', async ($, on) => {
   const world = setup(on, { env: {} })
 
-  const refused = await refusal($, { subagent_type: 'Explore' })
-
-  expect(refused).toContain('failed')
-  expect(refused).toContain('HOME is not set')
+  expect(await refusal($, { subagent_type: 'Explore' })).toContain("failed (HOME is not set, so ~/.claude can't be found)")
   expect(world.ran).toEqual([])
 })
 
 test('an installed_plugins.json that is not that file refuses the call', async ($, on) => {
   const world = setup(on, { files: { ...SHIPPED, [INSTALLED]: 'not json' } })
 
-  expect(await refusal($, { subagent_type: 'acme:auditor' })).toContain('failed')
+  expect(await refusal($, { subagent_type: 'acme:auditor' })).toContain('failed (installed_plugins.json is not JSON)')
   expect(world.ran).toEqual([])
 })
 
 test('its own agents folder failing refuses the call instead of sending a list with nothing in it', async ($, on) => {
   const world = setup(on, { brokenLists: [`${OWN}/agents`] })
 
-  expect(await refusal($, { subagent_type: 'Explore' })).toContain('failed')
-  expect(await refusal($, { subagent_type: 'router:scout' })).toContain('failed')
+  expect(await refusal($, { subagent_type: 'Explore' })).toContain('failed (router: $.fs.list: EACCES)')
+  expect(await refusal($, { subagent_type: 'router:scout' })).toContain('failed (router: $.fs.list: EACCES)')
   expect(world.ran).toEqual([])
 })
 

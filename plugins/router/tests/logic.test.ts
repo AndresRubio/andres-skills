@@ -5,10 +5,12 @@ import {
   denyFailed,
   denyMissing,
   denyUnknown,
+  fixedByAll,
   frontmatter,
   gaps,
   installPaths,
   isFork,
+  isOutsideRepo,
   openIn,
   pluginAgentOf,
   pluginType,
@@ -182,21 +184,44 @@ describe('pluginType', () => {
 })
 
 describe('the repository git reports', () => {
-  // What `git rev-parse --show-toplevel --show-prefix` printed on git 2.50.1,
-  // with the root's path shortened: at the root, two folders down, and from a
-  // folder that is a link to those two folders down.
-  const AT_ROOT = '/work/repo\n\n'
-  const TWO_DOWN = '/work/repo\npackages/api/\n'
+  // What `git rev-parse --show-toplevel --show-prefix` printed on git 2.50.1 in
+  // a checkout of this repository, at its root and in `plugins/router`. One
+  // thing is changed: the root's real path, which names a home folder, is
+  // replaced by ROOT. Each line ends in a line feed.
+  const ROOT = '/work/andres-skills'
+  const AT_ROOT = `${ROOT}\n\n`
+  const TWO_DOWN = `${ROOT}\nplugins/router/\n`
+  // What the same command printed on stderr, with exit code 128, in a folder
+  // outside any repository.
+  const NOT_A_REPO = 'fatal: not a git repository (or any of the parent directories): .git\n'
 
   test('gives the root and the folders down to the session folder', async () => {
-    expect(repoOf(AT_ROOT)).toEqual({ root: '/work/repo', below: [] })
-    expect(repoOf(TWO_DOWN)).toEqual({ root: '/work/repo', below: ['packages', 'api'] })
-    expect(repoOf('C:/work/repo\r\nsrc/\r\n')).toEqual({ root: 'C:/work/repo', below: ['src'] })
+    expect(repoOf(AT_ROOT)).toEqual({ root: ROOT, below: [] })
+    expect(repoOf(TWO_DOWN)).toEqual({ root: ROOT, below: ['plugins', 'router'] })
   })
 
   test('output with no root throws', async () => {
     expect(() => repoOf('')).toThrow('no repository root')
-    expect(() => repoOf('\npackages/api/\n')).toThrow('no repository root')
+    expect(() => repoOf('\nplugins/router/\n')).toThrow('no repository root')
+  })
+
+  test('only git\'s own "not a git repository" means the folder is outside one', async () => {
+    expect(isOutsideRepo(NOT_A_REPO)).toBe(true)
+    expect(isOutsideRepo('fatal: something else went wrong\n')).toBe(false)
+    expect(isOutsideRepo('')).toBe(false)
+  })
+})
+
+describe('a plugin installed in more than one folder', () => {
+  test('fixes what its agent fixes in every folder that has it', async () => {
+    expect(fixedByAll([{ model: 'opus', effort: 'high' }])).toEqual({ model: 'opus', effort: 'high' })
+    expect(fixedByAll([{ model: 'opus', effort: 'high' }, { model: 'haiku' }])).toEqual({ model: 'opus' })
+    expect(fixedByAll([{ effort: 'low' }, { model: 'haiku' }])).toEqual({})
+    expect(fixedByAll([{}, { model: 'haiku', effort: 'low' }])).toEqual({})
+  })
+
+  test('with the agent in no folder there is no definition', async () => {
+    expect(fixedByAll([])).toBeUndefined()
   })
 })
 
@@ -247,7 +272,7 @@ describe('installPaths', () => {
   })
 
   test('text that is not that file throws', async () => {
-    expect(() => installPaths('not json', 'guards')).toThrow()
+    expect(() => installPaths('not json', 'guards')).toThrow('installed_plugins.json is not JSON')
     expect(() => installPaths('[]', 'guards')).toThrow('no "plugins" object')
     expect(() => installPaths('{"plugins": null}', 'guards')).toThrow('no "plugins" object')
   })

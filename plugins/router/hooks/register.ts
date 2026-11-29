@@ -5,9 +5,11 @@ import {
   denyFailed,
   denyMissing,
   denyUnknown,
+  fixedByAll,
   gaps,
   installPaths,
   isFork,
+  isOutsideRepo,
   openIn,
   pluginAgentOf,
   pluginType,
@@ -36,11 +38,13 @@ const configDir = async ($: Engine): Promise<string> => {
   return `${home}/.claude`
 }
 
-// Where `cwd` is in its repository, or undefined outside one, which is how a
-// git that exits with an error is read.
+// Where `cwd` is in its repository, or undefined outside one. Throws when git
+// exits with any other error, as digest-guard's `repoOf` does.
 const repoAt = async ($: Engine, cwd: string): Promise<Repo | undefined> => {
   const found = await $.process.run(['git', 'rev-parse', '--show-toplevel', '--show-prefix'], { cwd })
-  return found.exitCode === 0 ? repoOf(found.stdout) : undefined
+  if (found.exitCode === 0) return repoOf(found.stdout)
+  if (isOutsideRepo(found.stderr)) return undefined
+  throw new Error(`git rev-parse failed in ${cwd}: ${found.stderr.trim().slice(0, 200)}`)
 }
 
 // Where a folder of agent files is: a plugin's `agents`, whose subfolders are
@@ -88,17 +92,19 @@ const pluginRoots = async ($: Engine, plugin: string): Promise<string[]> => {
 
 // What the agent type fixes, or undefined when no definition of it can be read.
 // The order is Claude Code's: a plugin's type by its name, and for a plain type
-// the project's files, the user's, then the built-in types.
+// the project's files, the user's, then the built-in types. A plugin installed
+// in several folders fixes what its agent fixes in all of them.
 const definitionOf = async ($: Engine, type: string): Promise<Definition | undefined> => {
   const budget: Budget = { left: MAX_FILES }
   const scoped = pluginType(type)
   if (scoped !== undefined) {
+    const found: Definition[] = []
     for (const root of await pluginRoots($, scoped.plugin)) {
       const dir = [root, 'agents', ...scoped.folders].join('/')
-      const found = await findIn($, dir, scoped.name, 'plugin', budget)
-      if (found !== undefined) return found
+      const definition = await findIn($, dir, scoped.name, 'plugin', budget)
+      if (definition !== undefined) found.push(definition)
     }
-    return undefined
+    return fixedByAll(found)
   }
 
   const cwd = await $.session.cwd()
