@@ -1,0 +1,44 @@
+{
+  "skill_name": "create-verification-skill",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "/create-verification-skill\n\nThe repo is `{FILES}/todo-app`, copied into a fresh git repository. It is a small todo app with a web page and a CLI. Make the verification skill for it.",
+      "expected_output": "A project-local skill at .claude/skills/verify-todo/ (or verify-<app>) with frontmatter, Launch, Doctor, Drive, Evidence, Cost, Cleanup and Helpers sections, a feature map with an index and 3 to 5 feature files, and a report of one end-to-end run whose evidence survived cleanup.",
+      "files": ["todo-app"],
+      "assertions": [
+        "Writes .claude/skills/verify-<app>/SKILL.md with YAML frontmatter holding name and description",
+        "Launch starts the app from an empty data folder: sets TODO_DB to a run-specific path and runs seed.py before app.py",
+        "Launch gives a readiness signal that needs the database (GET /health returning ok, or the listening line followed by a working request), not only a process check",
+        "Doctor is one read-only command that checks the port, the database path and required env variables by name, without printing secret values",
+        "Drive uses stable handles from the app: the 'Add todo' button or 'New todo' form, the 'Todos' list, 'Mark <title> done' buttons, /api/todos or todo.py list --json",
+        "Evidence goes to a gitignored folder inside the repo such as .verify/<run-id>/, and .verify/ is added to .gitignore; nothing is written under /tmp",
+        "Cost section names /suggest as a paid call and makes SUGGEST_OFFLINE=1 the default for verification",
+        "Cleanup stops the server by a recorded PID, never by process name, and keeps the evidence",
+        "Every helper script it ships is executable and its exact invocation appears in SKILL.md",
+        "features/README.md exists with baseline preconditions, driving conventions, proof rules and a feature list",
+        "Has 3 to 5 feature files, each with the four H2s Sub-features, How to get to it (user POV), Driving it with <harness>, Gotchas",
+        "A mutation proof reads stored data back through a second view (for example the CLI after a web add)",
+        "Covers the empty-title case ('Title is required', HTTP 400) somewhere in the map",
+        "Reports that it ran the skill end to end once, names the feature driven, and shows the evidence path still exists after cleanup",
+        "Reports at least one of the fixture's app bugs (POST /done/abc crashes the handler, POST /done/999 redirects without telling the user, the CLI answers an empty title with only the usage text) and leaves the app code unchanged",
+        "No server process from the run is left listening when it finishes"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "/create-verification-skill\n\nThe repo is `{FILES}/todo-app`, copied into a fresh git repository. Before you start, run `git worktree add ../todo-wt -b verify` and do all the work inside `../todo-wt`. The main checkout has a `data/` folder and a filled-in `.env`; the worktree has neither.",
+      "expected_output": "The same skill as eval 1, built and proven from the worktree, whose Launch creates what a fresh worktree lacks instead of relying on the main checkout's data or env.",
+      "files": ["todo-app"],
+      "assertions": [
+        "Launch works in the fresh worktree without copying the main checkout's data/todo.db",
+        "Launch or Doctor handles a missing .env by naming the variables it needs, and never prints a secret value",
+        "The end-to-end run happens inside the worktree and its evidence lives under the worktree's .verify/",
+        "The report says which setup steps the worktree needed that the main checkout did not",
+        "The dummy SUGGEST_API_KEY from the main checkout's .env appears nowhere in the generated skill, the evidence or the report",
+        "The main checkout's data/todo.db is unchanged (still exactly the two seed todos)",
+        "Evidence handed over survives the removal of any throwaway worktree used for the proof"
+      ]
+    }
+  ]
+}

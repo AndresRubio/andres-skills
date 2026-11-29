@@ -5,6 +5,8 @@ Personal [Claude Code skills](https://code.claude.com/docs/en/skills).
 | Skill | What it does |
 |---|---|
 | [`cleanup`](skills/cleanup/SKILL.md) | End-of-session cleanup: scans the current repository and the session scratchpad for what the session left behind (worktrees under `.claude/worktrees`, `pipeline/*` branches and their remote copies, untracked files, scratch files), shows a plan, removes the merged and temporary items, and asks per item before anything that still holds work goes. |
+| [`create-verification-skill`](skills/create-verification-skill/SKILL.md) | Writes a project-local `.claude/skills/verify-<app>/` skill that launches the app (also from a fresh worktree), checks the instance is healthy, drives features the way a user does, keeps evidence in a gitignored `.verify/` folder and cleans up, plus a feature map of what the app does. It proves the generated skill by running it once before handing it over. Runs only from `/create-verification-skill`. Adapted from [pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT). |
+| [`maintain-verification-skill`](skills/maintain-verification-skill/SKILL.md) | Audits a verify skill and its feature map against the app as it is now: one read-only reader per feature in parallel, a live pass that drives every feature, and at most one pull request of proven corrections. Product bugs it finds are reported to you and kept out of its pull request. Not run yet. Runs only from `/maintain-verification-skill`. Adapted from pstack (MIT). |
 | [`confession-box`](skills/confession-box/SKILL.md) | Honest report of the shortcuts Claude took in a coding session: reads the session log and git diff, walks tests, type and lint suppressions, logic shortcuts, verification and scope drift, lists each confession with its evidence, and suggests `/retro` when a lint rule, hook or CI job could have caught one. |
 | [`five-dysfunctions`](skills/five-dysfunctions/SKILL.md) | Lencioni's *The Five Dysfunctions of a Team* applied to Claude Code sessions and agent teams: live working norms, session audits (with a transcript condenser and signal scan), and multi-agent team design. Bilingual (EN/ES). |
 
@@ -72,6 +74,8 @@ mkdir -p ~/.claude/skills
 ln -s "$PWD/andres-skills/skills/five-dysfunctions" ~/.claude/skills/five-dysfunctions
 ln -s "$PWD/andres-skills/skills/cleanup" ~/.claude/skills/cleanup
 ln -s "$PWD/andres-skills/skills/confession-box" ~/.claude/skills/confession-box
+ln -s "$PWD/andres-skills/skills/create-verification-skill" ~/.claude/skills/create-verification-skill
+ln -s "$PWD/andres-skills/skills/maintain-verification-skill" ~/.claude/skills/maintain-verification-skill
 ```
 
 Claude Code picks up skills in `~/.claude/skills/` automatically.
