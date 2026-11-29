@@ -429,6 +429,42 @@ Sub-issues 28, 29 and 30 of the private sandbox stay untrusted on 0.3.9, because
 
 The rollout steps come from the amendment, each at the owner's word: move the sandbox to 0.3.9, close 28 to 30 as not planned, take `pipeline` off issue 4 and put it back, and expect a new split whose first sub-issue starts from its label and whose later ones start after each merge. The tag `issue-pipeline--v0.3.9` and the push wait for the owner.
 
+## The 0.3.9 sandbox run, 2026-11-18
+
+At the owner's word, `main` was pushed with 0.3.9 and tagged `issue-pipeline--v0.3.9` at `b16083f`. Everything below ran on the private sandbox.
+
+Pull request 31 pinned the four workflows to `issue-pipeline--v0.3.9` and was merged as `4d95ec2`. The `pipeline-ready` runs it set off passed and started nothing, as expected, since sub-issues 28 to 30 have no `Split into:` line. They were then closed as not planned.
+
+Issue 4 was labelled again. Run 44370502112 graded it `fork` this time: 6 of 6 files and seven assumptions, A1 to A7. It cost 0.61 dollars, with no denied calls. The split path has still not run on 0.3.9.
+
+Then `pipeline-go` was added, the first time that label was used in Actions. Run 44371321977 resumed issue 4 and wrote in its "Decisions" that the label accepted A1 to A7. It built the change, opened pull request 32, and removed `pipeline-go` and `needs-decision`. It cost 3.02 dollars, in 686 seconds and 136 turns, with 2 denied calls that were not identified. The review, run 44373425878, said `accepted` with no findings and cost 2.27 dollars. The day cost 5.90 dollars.
+
+`pipeline-ready` then failed on pull request 32 three times: run 44373485709 after CI, run 44373887074 after the review, and the scheduled run 44378833567. Each stopped at "GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup...)". `PIPELINE_TOKEN` is a fine-grained token, and GitHub's list of permissions for those has no Checks, so it can never read the check runs of a private repository. A public repository serves that read to anyone, which is why the public sandbox never showed it. Pull request 32 stays open as the test case for the fix.
+
+Still not seen in Actions on 0.3.9: a split, a sub-issue starting from its own label, and whether webhook payloads carry `issue_dependencies_summary`.
+
+## Version 0.3.10
+
+Built on `main`, following `2026-11-18-ready-checks-token-amendment.md`. `pipeline-ready` now reads a pull request with its checks through the workflow's own token, which its template grants `checks: read` and `statuses: read` and passes in `ISSUE_PIPELINE_CHECKS_TOKEN`. Every other call keeps `PIPELINE_TOKEN`. `fetchPr` no longer asks for checks, so `ship-status` and `verdict-status` no longer need a permission their workflows never had.
+
+The suite has 738 tests and `npm run check` passes. Not yet run in Actions.
+
+At the owner's word on 2026-11-19, `main` was rebased onto the session-cost merge (`d29340a`), pushed as `88ef1a0` and tagged `issue-pipeline--v0.3.10`.
+
+Next, each at the owner's word: push and tag `issue-pipeline--v0.3.10`, then move the private sandbox first, since the bug only exists there. The move regenerates the four workflows from the new templates with the setup command and `--plugin-ref issue-pipeline--v0.3.10 --force`. Bumping the tag alone is not enough: `pipeline-ready.yml` would lack the new variable and permissions, the CLI would fall back to `PIPELINE_TOKEN`, and pull request 32 would fail as before, which would look like the fix not working. That merge puts pull request 32 behind `main`, so `pipeline-ready` should update its branch, CI and the review should run again (the review cost 2.27 dollars last time), and `pipeline-ready` should then label it `ready`. It will be the first branch update on the private sandbox, and the first proof that the workflow token reads `statusCheckRollup` there. The move changes files under `.github/workflows/` on `main`, so updating pull request 32's branch merges that change into it, and GitHub may refuse that with `PIPELINE_TOKEN`, which has no Workflows permission (not verified for a fine-grained token). If `pipeline-ready` then reports `error` on the branch update with a message about workflows, the checks read is still proven by that same run, because it reads the pull request with its checks before it updates the branch. The owner can then press "Update branch" on pull request 32. After that first run, record here whether both `checks: read` and `statuses: read` turned out to be needed, since GitHub's docs cannot settle it. The public sandbox moves from 0.3.8 to 0.3.10 later, in one pull request.
+
+## The check gate's flaky tests, 2026-11-18
+
+The check gate failed twice on 2026-11-18 with 737 of 738 tests passing, and had done the same earlier in November. The gate shows the last 60 lines of output, and in the test runner's TAP format those hold the counts but not the name of the test that failed, so which test it was is not known. Running several copies of the suite at once found two tests that fail under load.
+
+`growsLinearly tells a linear scan from a quadratic one` in `test/hydrate.test.mjs` failed in two of five suites run at once, at a load average of about 70, and `scanText: pathological inputs scan in linear time` failed in one of them. The release check on 2026-11-19 failed on both while an experiment for this fix had left 30 busy processes running. `growsLinearly` compared wall-clock times at two input sizes. Wall-clock time also counts the wait for a free core, and a long run waits for one more often than a short one. With 30 busy processes on 10 cores, the check failed 14 times in 48 on its linear loop and 13 times in 48 on the `#1 ` input of `scanText`. Measured in the process's CPU time it failed none of 48: the linear loop grew 4.0 to 4.2 times and the quadratic loop 16 to 16.9 times. `growsLinearly` now uses CPU time.
+
+`startPreview resolves once the server answers` in `test/preview.test.mjs` failed in one of three suites run at once, with "preview did not answer on port 45300 within 5000 ms", and that run's `preview.log` held `listen EADDRINUSE` on port 45300. The preview tests started their port search at fixed numbers (45300, 45310, 45320 and 45340). Two copies of the suite running at once, as when the gate runs in two worktrees, could both find the same port free, and the second server to bind it died. Six copies of `test/preview.test.mjs` at once failed in 8 of 12 runs. The tests now start from a port the system hands out and still pass it through `findFreePort`, and the same six copies passed in 24 of 24 runs.
+
+The millisecond limits in `trim.test.mjs` and in `findReferences: 200 KB of references stays fast`, the first suspects, never failed, not even in the release check at a load average of 368. They are unchanged. With both fixes, five suites run at once at a load average of up to 76 passed 738 of 738 each.
+
+The fix went to `main` as `e80957b` on 2026-11-19, at the owner's word, and three follow-ups came after it. The `test` script now uses node's spec reporter, which ends its output with each failed test by name, so the gate's last 60 lines show it. `growsLinearly` moved to `test/helpers/growth.mjs`, with its own test in `test/growth.test.mjs`, and the first rule of `CODING_STANDARDS.md` now asks a new scanner for that growth check where it asked for a sub-second limit. The quadratic case in that test went from (n / 50) to (n / 70) squared iterations, which halves its time; its big run still takes about twice the limit (136 ms against 67 ms on the owner's machine).
+
 ## Conventions this work followed
 
 Git identity `AndresRubio <2109109+AndresRubio@users.noreply.github.com>`. On this machine the default SSH key for `github.com` belongs to another account; AndresRubio repositories push through the `github.com-personal` alias, which the clones already use. Commit messages and pull request bodies carry no attribution lines. Pull requests are merged by the owner, or by the session once the owner has said so in that session in their own message; without that the app's permission classifier refuses a merge. Commit message files go in the session scratchpad under a unique name, and their first line is checked in a call of its own before the commit, because two hooks in this repository can refuse a whole Bash command and a retry then commits a stale file.

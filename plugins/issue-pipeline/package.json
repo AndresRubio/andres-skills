@@ -1,11 +1,11 @@
 {
   "name": "issue-pipeline",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22" },
   "scripts": {
-    "test": "node --import ./test/helpers/clean-env.mjs --test \"test/**/*.test.mjs\"",
+    "test": "node --import ./test/helpers/clean-env.mjs --test --test-reporter=spec \"test/**/*.test.mjs\"",
     "check": "npm test && claude plugin validate . --strict"
   }
 }
