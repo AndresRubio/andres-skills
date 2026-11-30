@@ -1,9 +1,11 @@
 #!/bin/sh
 # The repository's check, run by the check-gate mod after a turn that changed code and by
 # .githooks/pre-commit before a commit. It runs only the checks the current changes
-# need: `npm run check` in plugins/issue-pipeline when that folder changed, and
-# scripts/check-mods.sh for each mod folder that changed. A change to check-mods.sh or
-# to a workflow runs every mod's check. With nothing changed it ends at once.
+# need: `npm run check` in plugins/issue-pipeline when that folder changed,
+# scripts/check-mods.sh for each mod folder that changed, and scripts/check-skills.py for
+# each skill folder that changed. A change to check-mods.sh or to a workflow runs every
+# mod's check; a change to check-skills.py or its tests runs those tests and every skill's
+# check. With nothing changed it ends at once.
 #   scripts/check.sh          checks what differs from origin/main plus the working tree
 #   scripts/check.sh --all    runs every check
 # Output follows the format check-gate reads: one `==> <step>` line per check, then
@@ -27,9 +29,12 @@ changed() {
 pipeline=0
 mods=''
 mods_all=0
+skills=''
+skills_all=0
 if [ "$all" -eq 1 ]; then
   pipeline=1
   mods_all=1
+  skills_all=1
 else
   for f in $(changed); do
     case $f in
@@ -41,6 +46,14 @@ else
         [ -d "plugins/$mod" ] || continue
         case " $mods " in *" $mod "*) ;; *) mods="$mods $mod" ;; esac
         ;;
+      skills/*/*)
+        skill=${f#skills/}
+        skill=${skill%%/*}
+        # A folder that is gone (a renamed or removed skill) has nothing to check.
+        [ -d "skills/$skill" ] || continue
+        case " $skills " in *" $skill "*) ;; *) skills="$skills $skill" ;; esac
+        ;;
+      scripts/check-skills.py|scripts/test_check_skills.py) skills_all=1 ;;
       scripts/check-mods.sh|.github/workflows/*) mods_all=1 ;;
     esac
   done
@@ -65,10 +78,16 @@ if [ "$mods_all" -eq 1 ]; then
 elif [ -n "$mods" ]; then
   step "scripts/check-mods.sh$mods" "scripts/check-mods.sh$mods"
 fi
+if [ "$skills_all" -eq 1 ]; then
+  step "scripts/test_check_skills.py" "python3 -m unittest discover -s scripts -p 'test_check_skills.py'"
+  step "scripts/check-skills.py" "scripts/check-skills.py"
+elif [ -n "$skills" ]; then
+  step "scripts/check-skills.py$skills" "scripts/check-skills.py$skills"
+fi
 
 if [ -n "$failed" ]; then
   echo "==> failed:$failed"
   exit 1
 fi
-[ "$ran" -eq 0 ] && echo "nothing under plugins/ changed, so there is nothing to check"
+[ "$ran" -eq 0 ] && echo "nothing under plugins/ or skills/ changed, so there is nothing to check"
 echo "==> all checks passed"

@@ -1,11 +1,11 @@
 #!/bin/sh
-# Runs scripts/check.sh before a commit that touches plugins/, scripts/check-mods.sh or a
-# workflow. Other commits pass straight through.
+# Runs scripts/check.sh before a commit that touches plugins/, skills/, the check scripts
+# or a workflow. Other commits pass straight through.
 # Turn it on once per clone: git config core.hooksPath .githooks
 # The check reads the working tree, so stage everything the commit needs before committing.
 root=$(git rev-parse --show-toplevel) || exit 0
 [ -f "$root/scripts/check.sh" ] || exit 0
-if git diff --cached --quiet HEAD -- plugins scripts/check-mods.sh .github/workflows 2>/dev/null; then exit 0; fi
+if git diff --cached --quiet HEAD -- plugins skills scripts/check-mods.sh scripts/check-skills.py scripts/test_check_skills.py .github/workflows 2>/dev/null; then exit 0; fi
 cd "$root" || exit 1
 # Git hands a hook its own index, config and author through the environment. The mod tests run
 # git in folders of their own and would read this commit's repository instead. The plugin's test
