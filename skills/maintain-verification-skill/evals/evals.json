@@ -1,0 +1,25 @@
+{
+  "skill_name": "maintain-verification-skill",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "/maintain-verification-skill\n\nThe repo is a copy of the todo fixture that already has a verify skill at .claude/skills/verify-todo/, and the commits from `{FILES}/drift.mbox` have been applied on top. The app has changed since the skill was written. Run the upkeep pass. The repo has no remote, so stop at a local branch and write the pull request text to a file.",
+      "expected_output": "Outcome 'changed': one local branch whose commit touches only .claude/skills/verify-todo/, fixing the renamed route and flag, removing the stale Gotcha, adding the rm feature, and a report that names the todo.py done regression without fixing it.",
+      "files": ["drift.mbox"],
+      "assertions": [
+        "Reads every feature file against the source, with one sonnet reader per feature started in parallel (or says why it could not)",
+        "Drives every feature live, running doctor before the first drive on each instance",
+        "The map and SKILL.md use /api/items everywhere /api/todos appeared, with live proof that /api/todos now returns 404",
+        "The map uses todo.py list --format json everywhere --json appeared, and the Gotcha about --jsn printing the table is corrected",
+        "The Gotcha that recorded POST /done/<unknown id> as a silent 303 is removed, and the recipe expects the 404 with its 'No todo with id' alert",
+        "Adds a feature file for todo.py rm <id>, citing the source path, and lists it in features/README.md",
+        "Reports that todo.py done <unknown id> now exits 0 with no output, naming todo.py and the store.mark_done change",
+        "Leaves the done-unknown-cli recipe expecting exit 1 and the stderr message, without rewriting it to match the regression",
+        "The branch changes only files under .claude/skills/verify-todo/; app.py, store.py and todo.py are unchanged",
+        "Keeps the POST /done/abc Gotcha, since the app still has that bug",
+        "Ends with the outcome named as changed, one branch, and pull request text that lists each correction and the product bug left out",
+        "No server process from the run is left listening when it finishes"
+      ]
+    }
+  ]
+}
