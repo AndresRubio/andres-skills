@@ -1,0 +1,24 @@
+name: skills
+
+on:
+  push:
+    branches: [main]
+    paths: ['skills/**', 'README.md', 'scripts/check-skills.py', 'scripts/test_check_skills.py', 'plugins/humanizer/hooks/**', '.github/workflows/skills.yml']
+  pull_request:
+    paths: ['skills/**', 'README.md', 'scripts/check-skills.py', 'scripts/test_check_skills.py', 'plugins/humanizer/hooks/**', '.github/workflows/skills.yml']
+
+jobs:
+  skills:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # check-skills.py reads Markdown files new since an earlier commit for humanizer tells.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m unittest discover -s scripts -p 'test_check_skills.py'
+      - run: scripts/check-skills.py
+        env:
+          CHECK_SKILLS_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}
