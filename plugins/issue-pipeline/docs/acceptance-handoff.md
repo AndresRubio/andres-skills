@@ -437,7 +437,7 @@ Pull request 31 pinned the four workflows to `issue-pipeline--v0.3.9` and was me
 
 Issue 4 was labelled again. Run 44370502112 graded it `fork` this time: 6 of 6 files and seven assumptions, A1 to A7. It cost 0.61 dollars, with no denied calls. The split path has still not run on 0.3.9.
 
-Then `pipeline-go` was added, the first time that label was used in Actions. Run 44371321977 resumed issue 4 and wrote in its "Decisions" that the label accepted A1 to A7. It built the change, opened pull request 32, and removed `pipeline-go` and `needs-decision`. It cost 3.02 dollars, in 686 seconds and 136 turns, with 2 denied calls that were not identified. The review, run 44373425878, said `accepted` with no findings and cost 2.27 dollars. The day cost 5.90 dollars.
+Then `pipeline-go` was added, the first time that label was used in Actions. Run 44371321977 resumed issue 4 and wrote in its "Decisions" that the label accepted A1 to A7. It built the change, opened pull request 32, and removed `pipeline-go` and `needs-decision`. It cost 3.02 dollars, in 686 seconds and 136 turns, with 2 denied calls that were not identified. The review, run 44373425878, said `accepted` with one Minor finding and cost 2.27 dollars. The day cost 5.90 dollars.
 
 `pipeline-ready` then failed on pull request 32 three times: run 44373485709 after CI, run 44373887074 after the review, and the scheduled run 44378833567. Each stopped at "GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup...)". `PIPELINE_TOKEN` is a fine-grained token, and GitHub's list of permissions for those has no Checks, so it can never read the check runs of a private repository. A public repository serves that read to anyone, which is why the public sandbox never showed it. Pull request 32 stays open as the test case for the fix.
 
@@ -464,6 +464,37 @@ The check gate failed twice on 2026-11-18 with 737 of 738 tests passing, and had
 The millisecond limits in `trim.test.mjs` and in `findReferences: 200 KB of references stays fast`, the first suspects, never failed, not even in the release check at a load average of 368. They are unchanged. With both fixes, five suites run at once at a load average of up to 76 passed 738 of 738 each.
 
 The fix went to `main` as `e80957b` on 2026-11-19, at the owner's word, and three follow-ups came after it. The `test` script now uses node's spec reporter, which ends its output with each failed test by name, so the gate's last 60 lines show it. `growsLinearly` moved to `test/helpers/growth.mjs`, with its own test in `test/growth.test.mjs`, and the first rule of `CODING_STANDARDS.md` now asks a new scanner for that growth check where it asked for a sub-second limit. The quadratic case in that test went from (n / 50) to (n / 70) squared iterations, which halves its time; its big run still takes about twice the limit (136 ms against 67 ms on the owner's machine).
+
+## The 0.3.10 sandbox run, 2026-11-29
+
+Everything below ran on the private sandbox. Until that day `pipeline-ready` had failed 36 times on pull request 32, every time with "Resource not accessible by personal access token" on `statusCheckRollup`: 32 scheduled runs and 4 started by other workflows, from 18:47 UTC on 2026-11-18 to 23:53 UTC on 2026-11-28.
+
+A session working in the sandbox's clone squash-merged pull request 33 at 00:45 UTC as commit `6040d66`. That pull request regenerated the four workflows for `issue-pipeline--v0.3.10`, so `pipeline-ready.yml` now grants `checks: read` and `statuses: read` and passes `github.token` in `ISSUE_PIPELINE_CHECKS_TOKEN`. Then:
+
+| Time (UTC) | Run | What happened | Cost |
+|---|---|---|---|
+| 00:45 | `pipeline-ready` 46207941629, on the merge of pull request 33 | waited, because GitHub had not yet computed whether pull request 32 could merge | none |
+| 00:46 | `pipeline-ready` 46207975712, after CI on `main` | found pull request 32 behind `main` and updated its branch (merge commit `bc79d5f`) | none |
+| 00:46 | `pipeline-review` 46207999826 | `accepted` at head `bc79d5f` with two Minor findings, 21 turns in 111 seconds on `claude-fable-5-1` | 1.90 dollars |
+| 00:47 | `pipeline-ready` 46208026619 | waited for the review | none |
+| 00:49 | `pipeline-ready` 46208187429 | commented on pull request 32 and on issue 4, added `ready`, dispatched `pipeline-score` | none |
+| 00:49 | `pipeline-score` 46208223562 | sampled 1 in 4: task `compliant`, review `actionable`, 10 turns on `claude-haiku-5-5` | 0.02 dollars |
+
+The whole run cost 1.92 dollars and took under four minutes from the merge of pull request 33 to `ready`. The verdict, the two ready comments, the score and the `ready` label each started a `pipeline-ship` run, and all five skipped the ship job.
+
+What it settled:
+
+- The workflow's own token reads the checks of a pull request on a private repository. Run 46207975712 read pull request 32 with its checks before it updated the branch, and the ready comment of run 46208187429 lists `test` and `pipeline-review` as passing.
+- `PIPELINE_TOKEN` may update a branch even when the update brings in workflow files. The merge commit `bc79d5f` carried the four regenerated files under `.github/workflows/` into the branch, and GitHub accepted it from the fine-grained token, which has no Workflows permission. The owner did not need to press "Update branch".
+- The hold that 0.3.8 put on a branch whose merge state GitHub has not computed showed up in Actions for the first time. The first run after the merge waited with "merge state not computed yet", and the run that followed the CI of the push to `main`, 26 seconds later, did the update. Whether updating before the wait for checks saves a second review is still unseen: the old head's checks and review had finished ten days earlier, so no review was in progress to save.
+
+The same session's attempt to merge pull request 32 was refused by its permission check. Pull request 32 was merged under the owner's account at 00:59 UTC with a merge commit, `10f1a46`, which closed issue 4. The two `pipeline-ready` runs that followed found nothing to act on, and every scheduled run on the private sandbox has passed since, through 2026-12-01.
+
+Still open:
+
+- Whether `pipeline-ready` needs both `checks: read` and `statuses: read`. The run had both, so it cannot tell. Finding out takes a run with one of them removed.
+- Not yet seen in Actions on 0.3.9 or later: a split, a sub-issue starting from its own label, and whether webhook payloads carry `issue_dependencies_summary`.
+- The public sandbox still pins `issue-pipeline--v0.3.8`. It moves to 0.3.10 in one pull request.
 
 ## Conventions this work followed
 
