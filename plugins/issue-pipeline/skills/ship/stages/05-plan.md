@@ -8,7 +8,7 @@ Turn the spec into small, test-first tasks.
 
 ## Steps
 
-1. Use superpowers:writing-plans on `docs/pipeline/<KEY>/spec.md`, on model opus, with these overrides (the user's instructions win over the skill's defaults):
+1. Use superpowers:writing-plans on `docs/pipeline/<KEY>/spec.md`, with these overrides (the user's instructions win over the skill's defaults):
    - Save the plan to `docs/pipeline/<KEY>/plan.md`, not `docs/superpowers/plans/`.
    - Skip its "Execution Handoff" question and return here.
    - Its Global Constraints section must include ship's hard rules and the commands in `$RUN_DIR/checks.txt`.

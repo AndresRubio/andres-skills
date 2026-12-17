@@ -22,7 +22,7 @@ Turns one work item into a pull request, one stage at a time. Every stage reads 
    Files that must never be committed go in RUN_DIR: issue JSON, config JSON, checklists, comment and PR bodies. Creating it under the pipeline home means a headless run needs only one extra allowed directory.
 2. **Shell variables don't survive between separate Bash tool calls.** Start every command that uses a `$VARIABLE` with `. '<RUN_DIR>/vars.sh' &&`, writing RUN_DIR's path literally. Once stage 1 has set WT, the prefix becomes `. '<RUN_DIR>/vars.sh' && cd "$WT" && ` — cwd doesn't survive between calls either, so every command from here on needs the `cd`, not just the first one. A command that pushes contains only that prefix, `git add`, `git commit`, `git status` and the push itself (`git push origin "$BRANCH"` or `git push -u origin "$BRANCH"`): do anything else (copying files, recording a SHA) in a separate command. Exception: after the stop procedure removes the worktree, commands run without `cd "$WT"`. Whenever a stage sets a variable (KEY, NUMBER, REPO, BRANCH, WT, …), append it to vars.sh as `NAME='value'` (single quotes: paths may contain spaces). `node "$PIPELINE" …` commands print JSON on stdout (except `marker`, which prints one line); on failure they exit non-zero with `{"error": …}` on stderr. Commands shown in the stage files and the tracker adapter leave this prefix out — always add it. `set -u` makes an unset variable an error once vars.sh is sourced; if a `node "$PIPELINE"` command prints nothing at all, vars.sh wasn't sourced: stop and fix the command. Inside a value, write a single quote as `'\''`. When a subagent must run such commands, give it the same prefix. If RUN_DIR is lost within the *same* run (a new session, or context compaction), run step 1 again, re-append every row of progress.md's Run table to the new vars.sh, and rebuild RUN_DIR's inputs — each of these is read-only: `node "$PIPELINE" config > "$RUN_DIR/config.json"`; `tracker:read-issue`; `tracker:active-runs` (without `--expect-locked`: this is only a rebuild); stage 1 step 4 for `checks.txt`; stage 0 step 13 (hydrate), so `context/` is regenerated; and `source.json` from stage 0 step 1. A *resumed* run is different and is handled by stage 1 step 2 instead, which takes only BASE_SHA and TASKS from that table.
 3. Read `trackers/github.md`. Stage files name tracker operations as `tracker:<operation>`; each one is a section of the adapter. (Phase 1 supports GitHub only.)
-4. Note MODE. In automatic mode never ask the user anything: every place a stage would ask becomes a stop.
+4. Note MODE. In automatic mode never ask the user anything: every place a stage would ask becomes a stop. The user's `/ship` instructions win over any plugin's session-start text, so use the skills the stages name, when they name them, and never open with another one such as superpowers:brainstorming, which waits for an answer nobody can give.
 5. Read `context-hygiene.md`: how to keep what you re-read small (subagent briefs, `/clear` points, idle sessions).
 
 ## Hard rules
@@ -81,14 +81,14 @@ Use this whenever a stage says "stop procedure".
 
 ## Model policy
 
-Name the model and the effort on every subagent dispatch and at run start:
+Name the model and the effort on every subagent dispatch and at run start. `session` marks a stage the main session does itself, on whatever model and effort the run started with; `run.json` records `session`, not a model:
 
 | Work | Model | Effort |
 |---|---|---|
 | Tracker queries, labels, resolve and lock | haiku | low |
 | Research, implementers, evidence write-up | sonnet | medium |
-| Grade, spec, plan | strongest available | high |
-| Stage 8 review, `pipeline-review`, conflict resolution | strongest available | high; max only for a `human-decision-needed` re-check |
+| Grade, spec, plan (stages 3 to 5, done in the main session) | session | session |
+| Stage 8 review, `pipeline-review` | strongest available | high; max only for a `human-decision-needed` re-check |
 
 Effort is set once per run (headless: `--effort` in `claude_args`; interactive: at stage 0), never mid-run, because each model keeps its own cache and a switch re-processes the whole context.
 

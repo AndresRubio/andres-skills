@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { renderWorkflow, defaultVars } from '../skills/ship/scripts/lib/setup.mjs';
+import { tempDir } from './helpers/git.mjs';
 
 const tpl = (name) => readFileSync(new URL(`../templates/github/${name}`, import.meta.url), 'utf8');
 const rendered = (name) => renderWorkflow(tpl(name), defaultVars());
@@ -29,7 +32,7 @@ test('pipeline-review: job and check are both named pipeline-review; it never ap
   assert.match(t, /^  pipeline-review:\n    name: pipeline-review$/m);
   assert.match(t, /allowed_bots: "claude\[bot\]"/);
   assert.match(t, /prompt: "\/issue-pipeline:review \$\{\{ github\.event\.pull_request\.number \}\} --head \$\{\{ github\.event\.pull_request\.head\.sha \}\}"/);
-  assert.match(t, /--model claude-fable-5-1/);
+  assert.match(t, /--model claude-fable-5-2/);
   assert.match(t, /--disallowedTools .*Bash\(gh pr review:\*\)/);
   assert.match(t, /if: \$\{\{ !cancelled\(\) \}\}\n[\s\S]*?run: node .*pipeline\.mjs" verdict-status .* --post-missing/);
   assert.doesNotMatch(t, /always\(\)/);
@@ -116,12 +119,45 @@ test('every workflow clones the pinned plugin outside the workspace and calls it
   }
 });
 
-test('the agent loads the pinned plugin clone with --plugin-dir, never the marketplace HEAD', () => {
-  for (const name of ['pipeline-ship.yml', 'pipeline-review.yml', 'pipeline-score.yml']) {
-    const t = rendered(name);
-    assert.doesNotMatch(t, /plugin_marketplaces:|^\s+plugins:/m, name);
-    assert.match(t, /claude_args: \|\n\s+--plugin-dir \$\{\{ runner\.temp \}\}\/issue-pipeline-plugin\/plugins\/issue-pipeline\/\n/, name);
+// The plugins the README requires, whose skills the ship stages name: folder and repository.
+const SHIP_PLUGINS = { superpowers: 'https://github.com/obra/superpowers.git', 'mattpocock-skills': 'https://github.com/mattpocock/skills.git' };
+const PLUGIN_STEP = '- name: Fetch the plugins the stages use';
+const pluginScript = () => rendered('pipeline-ship.yml').match(new RegExp(`^ {6}${PLUGIN_STEP}\\n {8}run: \\|\\n((?: {10}.*\\n)+)`, 'm'))?.[1].replace(/^ {10}/gm, '') ?? '';
+
+test('the ship job fetches the plugins its stages use at a pinned commit, before Claude starts; nothing else does', () => {
+  const pins = [...pluginScript().matchAll(/^fetch_plugin (\S+) (\S+) [0-9a-f]{40} # v\d+\.\d+\.\d+$/gm)].map(([, dir, url]) => [dir, url]);
+  assert.deepEqual(pins, Object.entries(SHIP_PLUGINS));
+  const t = rendered('pipeline-ship.yml');
+  const [job, step, claude] = ['\n  ship:\n', PLUGIN_STEP, 'uses: anthropics/claude-code-action@'].map((text) => t.indexOf(text));
+  assert.ok(job < step && step < claude, 'in the ship job, before Claude');
+  // The route job runs no agent, and the review and score skills name no other plugin.
+  for (const text of [t.slice(0, job), ...['pipeline-review.yml', 'pipeline-ready.yml', 'pipeline-score.yml'].map(rendered)]) {
+    assert.doesNotMatch(text, /superpowers|mattpocock/);
   }
+});
+
+test('the plugin step checks each commit out under RUNNER_TEMP, and fails when one cannot be fetched', () => {
+  // A stand-in git that logs its arguments and refuses a command containing FAIL_ON.
+  const bin = tempDir('bin-');
+  writeFileSync(path.join(bin, 'git'), '#!/bin/sh\necho "$*" >> "$RUNNER_TEMP/git.log"\ncase "$*" in *"$FAIL_ON"*) exit 128;; esac\n');
+  chmodSync(path.join(bin, 'git'), 0o755);
+  const run = (failOn) => {
+    const temp = tempDir('runner-');
+    // GitHub runs a step that names no shell with `bash -e`.
+    const { status } = spawnSync('bash', ['-e', '-c', pluginScript()], { env: { PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: temp, FAIL_ON: failOn } });
+    return { status, temp };
+  };
+  const ok = run('no such argument');
+  assert.equal(ok.status, 0);
+  const shas = pluginScript().match(/[0-9a-f]{40}/g) ?? [];
+  assert.equal(new Set(shas).size, 2);
+  const expected = Object.entries(SHIP_PLUGINS).flatMap(([dir, url], i) => [
+    `init --quiet ${ok.temp}/${dir}`,
+    `-C ${ok.temp}/${dir} fetch --quiet --depth 1 ${url} ${shas[i]}`,
+    `-C ${ok.temp}/${dir} -c advice.detachedHead=false checkout --quiet ${shas[i]}`,
+  ]);
+  assert.deepEqual(readFileSync(path.join(ok.temp, 'git.log'), 'utf8').trim().split('\n'), expected);
+  for (const url of Object.values(SHIP_PLUGINS)) assert.equal(run(`--depth 1 ${url}`).status, 128, url);
 });
 
 test('both agent lanes run at --effort high, never max (token-leaks amendment D)', () => {
@@ -194,6 +230,28 @@ const claudeArgs = (yaml) => {
 };
 const shellWords = (text) => (text.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []).map((w) => w.replace(/["']/g, ''));
 
+// The plugin folders that reach the CLI. claude-code-action keeps one value per flag name, the last
+// one, unless the flag is in its ACCUMULATING_FLAGS (same file), and --plugin-dir is not. Written as
+// --plugin-dir=<path>, each path makes a name of its own, so all of them get through.
+const pluginDirs = (yaml) => {
+  const words = shellWords(claudeArgs(yaml).replaceAll('${{ runner.temp }}', '$TEMP'));
+  const spaced = words.filter((_, i) => words[i - 1] === '--plugin-dir').slice(-1);
+  return [...spaced, ...words.filter((w) => w.startsWith('--plugin-dir=')).map((w) => w.slice('--plugin-dir='.length))];
+};
+
+test('the agent loads its plugins from the pinned clones, never the marketplace HEAD, and every --plugin-dir survives the action', () => {
+  const own = '$TEMP/issue-pipeline-plugin/plugins/issue-pipeline/';
+  const expected = {
+    'pipeline-ship.yml': [own, ...Object.keys(SHIP_PLUGINS).map((dir) => `$TEMP/${dir}`)],
+    'pipeline-review.yml': [own],
+    'pipeline-score.yml': [own],
+  };
+  for (const [name, dirs] of Object.entries(expected)) {
+    assert.doesNotMatch(rendered(name), /plugin_marketplaces:|^\s+plugins:/m, name);
+    assert.deepEqual(pluginDirs(rendered(name)), dirs, name);
+  }
+});
+
 // Claude Code in a headless run denies Bash and file writes unless they are allowed, and then ends
 // the session as a success with nothing done. The lists are what each skill needs (spec §6.2).
 test('each workflow passes Claude whole flags, the tools its skill needs and the commands it must not run', () => {
@@ -206,7 +264,7 @@ test('each workflow passes Claude whole flags, the tools its skill needs and the
   const waits = ['ScheduleWakeup', 'CronCreate', 'Monitor', 'Workflow', 'RemoteTrigger'];
   const expected = {
     'pipeline-ship.yml': {
-      allowed: ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Skill', 'Agent', 'Task', 'TodoWrite'],
+      allowed: ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'Skill', 'Agent', 'Task'],
       disallowed: ['Bash(gh pr merge:*)', 'Bash(gh pr review:*)', 'Bash(git push --force:*)', 'Bash(git push -f:*)', ...waits],
     },
     'pipeline-review.yml': { allowed: readAndReport, disallowed: [...noReview, ...waits] },
@@ -214,7 +272,7 @@ test('each workflow passes Claude whole flags, the tools its skill needs and the
   };
   for (const [name, { allowed, disallowed }] of Object.entries(expected)) {
     const words = shellWords(claudeArgs(rendered(name)));
-    assert.deepEqual(words.filter((w) => w.startsWith('--') && !FLAGS.includes(w)), [], `${name}: unknown flags`);
+    assert.deepEqual(words.filter((w) => w.startsWith('--') && !FLAGS.includes(w.split('=')[0])), [], `${name}: unknown flags`);
     // The values of a flag are the words up to the next flag, each split on commas, as the action reads them.
     const valuesOf = (flag) => {
       const from = words.indexOf(flag) + 1;

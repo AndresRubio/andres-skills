@@ -123,6 +123,16 @@ test('Setup says what a pushing command may contain, and stage 6 keeps the ledge
   assert.doesNotMatch(build, /"## SDD ledger", commit, and push/);
 });
 
+test('the pipeline stops win over the rulings subagent-driven-development makes by itself', () => {
+  const step3 = read('stages/06-build.md').match(/^3\. \*\*TASKS > 3:\*\*[\s\S]*?(?=^4\. )/m)?.[0] ?? '';
+  assert.match(step3, /stop rules win over the skill's own rulings/);
+  assert.doesNotMatch(step3, /Its questions for a human are handled/);
+});
+
+test('an unclear merge conflict is aborted before the stop procedure commits', () => {
+  assert.match(read('stages/fix.md'), /run `git merge --abort` first[^\n]*then run the stop procedure/);
+});
+
 test('stage 9 pushes as its own command and records the SHA in a separate one (16a fix)', () => {
   const step1 = read('stages/09-finish.md').match(/^1\. .*$/m)?.[0] ?? '';
   assert.match(step1, /push with `git push -u origin "\$BRANCH"` as its own command/);

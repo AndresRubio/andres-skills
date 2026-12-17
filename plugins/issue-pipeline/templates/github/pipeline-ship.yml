@@ -68,6 +68,17 @@ jobs:
       # Cloned outside the workspace: inside it, the repo's own test runner would collect the plugin's tests.
       - name: Fetch the pinned plugin
         run: git -c advice.detachedHead=false clone --quiet --depth 1 --branch {{PLUGIN_REF}} {{PLUGIN_REPO}} "$RUNNER_TEMP/issue-pipeline-plugin"
+      # The stages call skills from these two plugins. Commits, since a tag can be moved; a clone cannot
+      # ask for a commit, so each one is fetched by itself. The README says how to take a newer release.
+      - name: Fetch the plugins the stages use
+        run: |
+          fetch_plugin() {
+            git init --quiet "$RUNNER_TEMP/$1"
+            git -C "$RUNNER_TEMP/$1" fetch --quiet --depth 1 "$2" "$3"
+            git -C "$RUNNER_TEMP/$1" -c advice.detachedHead=false checkout --quiet "$3"
+          }
+          fetch_plugin superpowers https://github.com/obra/superpowers.git 522986dabe61efd8bee711a6ffe30df679cf6195 # v7.1.0
+          fetch_plugin mattpocock-skills https://github.com/mattpocock/skills.git d1478fcb140db0b93c0c8df17bcfd311844749d0 # v1.3.2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -99,12 +110,15 @@ jobs:
           # this repository. Do not route other pull requests to this job while this stays off.
           restrict_untrusted_prs: "false"
           prompt: ${{ needs.route.outputs.prompt }}
-          # The agent loads the pinned clone above, so its skills, stages and hooks match the CLI it calls.
+          # The agent loads the pinned clones above, so its skills, stages and hooks match the CLI it calls.
+          # Keep the = in --plugin-dir=<path>: the action keeps only the last of a flag repeated with a space.
           claude_args: |
-            --plugin-dir ${{ runner.temp }}/issue-pipeline-plugin/{{PLUGIN_SUBDIR}}
+            --plugin-dir=${{ runner.temp }}/issue-pipeline-plugin/{{PLUGIN_SUBDIR}}
+            --plugin-dir=${{ runner.temp }}/superpowers
+            --plugin-dir=${{ runner.temp }}/mattpocock-skills
             --effort high
             --max-budget-usd 25
-            --allowedTools "Bash,Read,Write,Edit,Glob,Grep,Skill,Agent,Task,TodoWrite"
+            --allowedTools "Bash,Read,Write,Edit,Glob,Grep,Skill,Agent,Task"
             --disallowedTools "Bash(gh pr merge:*),Bash(gh pr review:*),Bash(git push --force:*),Bash(git push -f:*),ScheduleWakeup,CronCreate,Monitor,Workflow,RemoteTrigger"
       # A session can end as a success having done nothing (refused its tools, no login, skill not loaded)
       # or having taken the lock and stopped. Setup creates the run folder before anything else, and
