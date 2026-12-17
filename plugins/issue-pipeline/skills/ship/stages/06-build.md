@@ -21,7 +21,7 @@ Implement the plan test-first, committing and pushing as you go.
    - After each task its ledger marks complete: copy the ledger (`progress.md` in its SDD workspace) into this issue's progress.md under "## SDD ledger" (the file-writing tool, or a command of its own); write `docs(pipeline): SDD ledger for #<NUMBER>` plus the trailer to `$RUN_DIR/commit-msg.txt` with the file-writing tool; then commit and push in a separate command: `git add "docs/pipeline/$KEY/progress.md" && git commit -F "$RUN_DIR/commit-msg.txt" && git push origin "$BRANCH"`.
    - Tell every implementer and reviewer to send test, build and install output to a log under `$RUN_DIR/logs/` and to show only the `tail -n 40` or filtered lines, as in step 2.2, and to return a summary and file paths, never raw command output.
    - The pipeline's stop rules win over the skill's own rulings ("Rulings, not stalls"). In any situation listed in the table below, don't record a ruling and carry on: do what the mode sections below say. The same goes for any question it would ask a human.
-   - When it reaches its final step, don't invoke finishing-a-development-branch. Return here and go on to stage 7.
+   - After its final whole-branch review, and before it deletes its workspace, copy the ledger once more and commit and push it the same way, so the rulings made in that review are on the branch. Then don't invoke finishing-a-development-branch: return here and go on to stage 7, or stop if the table below says so.
 4. After every task: `node "$PIPELINE" diff-size --base "$BASE_SHA"`. If `files` exceeds `maxPrSize.files` or `lines` exceeds `maxPrSize.lines`, hard rule 9 applies: stop and propose a split of the remaining work.
 5. Tick stage 6 only after the last task's size check (step 4) passes and, on the TASKS > 3 path, after SDD's final whole-branch review. Commit and push it then: `git push origin "$BRANCH"` (on the TASKS ≤ 3 path, together with the last task's progress.md line from step 2.4).
 
@@ -40,6 +40,7 @@ Each of these replaces a question the build skills would ask a human. Each is a 
 | SDD's pre-flight finds conflicts between plan tasks or constraints | The conflicts, and which governs |
 | A review finding contradicts the plan's text | Both, quoted, and which governs (the plan does **not** win automatically) |
 | SDD's round-5 breaker: a load-bearing finding remains | The finding and the attempts so far |
+| SDD's final review: a load-bearing finding remains after its one fix wave | The finding and what the fix wave tried |
 | diagnosing-bugs can't build a feedback loop | What was tried, and how to reproduce |
 | Three failed fix hypotheses | The hypotheses tried and their results |
 | A value the spec needs is missing (hard rule 1) | Which value |

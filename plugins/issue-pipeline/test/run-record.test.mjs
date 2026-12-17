@@ -46,6 +46,14 @@ test('STAGE_POLICY follows the Model policy table in SKILL.md', () => {
   for (const stage of ['1', '9', 'fix']) assert.deepEqual(STAGE_POLICY[stage], { model: 'session', effort: 'session' });
 });
 
+test('a plan of 3 tasks or fewer, which the main session builds, is marked as SKILL.md says', () => {
+  const stages = readFileSync(new URL('../skills/ship/SKILL.md', import.meta.url), 'utf8').split('## Stages')[1];
+  const flags = stages.match(/stage 6 does when TASKS ≤ 3[^\n]*?`(--model \S+ --effort \S+)`/)?.[1].split(' ') ?? [];
+  const r = runCli(['stage-mark', '--run-dir', tempDir(), '--stage', '6', ...flags]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual([r.json().model, r.json().effort], ['session', 'session']);
+});
+
 test('stageMark treats an empty --model or --effort as absent, and starts a fresh line after a torn one', () => {
   const runDir = tempDir('run-');
   assert.deepEqual(stageMark(runDir, { stage: '2', model: '', effort: '', now: new Date('2026-10-20T10:00:00Z') }), { stage: '2', at: '2026-10-20T10:00:00Z', model: 'sonnet', effort: 'medium' });

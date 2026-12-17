@@ -129,8 +129,19 @@ test('the pipeline stops win over the rulings subagent-driven-development makes 
   assert.doesNotMatch(step3, /Its questions for a human are handled/);
 });
 
-test('an unclear merge conflict is aborted before the stop procedure commits', () => {
-  assert.match(read('stages/fix.md'), /run `git merge --abort` first[^\n]*then run the stop procedure/);
+test('a merge conflict cannot lose earlier fixes, and an unclear one is aborted before the stop procedure commits', () => {
+  const conflict = read('stages/fix.md').match(/^ {3}2\. \*\*A conflict\*\*.*$/m)?.[0] ?? '';
+  assert.match(conflict, /first commit what item 1 changed[^\n]*Then `git merge "origin\/<baseRefName>"`/);
+  assert.match(conflict, /Stage only the files that had conflicts, by name, never with `git add -A`/);
+  assert.match(conflict, /run `git merge --abort` first[^\n]*then run the stop procedure/i);
+  // The fixes are committed by then, so the stop procedure has to count commits as well.
+  assert.match(read('SKILL.md'), /only if this run changed files outside `docs\/pipeline\/`, whether uncommitted or in commits since FIX_BASE/);
+});
+
+test("a finding left after SDD's final review stops the run, and its ledger is saved before the workspace goes", () => {
+  const build = read('stages/06-build.md');
+  assert.match(build, /After its final whole-branch review, and before it deletes its workspace, copy the ledger once more/);
+  assert.match(build, /^\| SDD's final review: a load-bearing finding remains after its one fix wave \|/m);
 });
 
 test('stage 9 pushes as its own command and records the SHA in a separate one (16a fix)', () => {

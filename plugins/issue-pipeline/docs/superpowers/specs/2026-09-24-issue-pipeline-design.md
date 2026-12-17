@@ -269,6 +269,7 @@ Nothing is asked of you, so there's no `needs-decision`, and no tracker link is 
 | Conflicts between the plan and its constraints found before starting | SDD pre-flight | `needs-decision` listing the conflicts |
 | A review finding contradicts the plan | SDD "ask human partner which governs" | `needs-decision` (the plan does **not** win automatically) |
 | Still stuck after 5 fix rounds | SDD circuit breaker | `needs-decision` with the blocker |
+| A serious finding remains after the final review's one fix wave | SDD final review | `needs-decision` with the finding |
 | Baseline tests fail | using-git-worktrees | `needs-decision` ("base is red") |
 | Integration choice | finishing-a-development-branch | Always push and open a PR |
 | Worktree consent | using-git-worktrees | Pre-declared: always a worktree, outside the repo |
@@ -335,7 +336,7 @@ An issue is eligible when all of these hold:
 ### 6.2 Lane specifics
 
 **GitHub (`pipeline-ship.yml`):**
-- `anthropics/claude-code-action`, pinned to a commit, with `include_comments_by_actor` set to the owner. The job fetches its plugins outside the workspace and loads each with `--plugin-dir=<path>`: `issue-pipeline` at its release tag, and `superpowers` and `mattpocock-skills`, whose skills the stages call, each at a commit. The `=` matters, because the action keeps only the last value of a `--plugin-dir` repeated with a space.
+- `anthropics/claude-code-action`, pinned to a commit. The workflow doesn't filter comments: the skill does, by each comment's `trusted` field (the author is an owner, member or collaborator). The job fetches its plugins outside the workspace and loads each with `--plugin-dir=<path>`: `issue-pipeline` at its release tag, and `superpowers` and `mattpocock-skills`, whose skills the stages call, each at a commit. The `=` matters, because the action keeps only the last value of a `--plugin-dir` repeated with a space.
 - `superpowers` adds a `SessionStart` text that asks for its skills, such as brainstorming, before any action. `SKILL.md` says that the stages decide instead, since nobody can answer a question in a headless run.
 - `if:` guards require a trusted issue author and a trusted comment author.
 - `concurrency: ship-<issue>`, `timeout-minutes`, and `--max-budget-usd` in `claude_args`.
