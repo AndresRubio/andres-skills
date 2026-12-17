@@ -36,10 +36,51 @@ INSIDE = re.compile(
 )
 # Claude Code's folder: every session's scratchpad and the bundled skills live in it.
 OWN = re.compile(r"^/claude-\d+(?:/|$)")
+# A session id as Claude Code writes it: no slash, dot or space, so it can't leave the folder.
+SESSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 # In front of the command, among the variables it sets.
 ALLOWED = re.compile(r"^\s*(?:[A-Za-z_]\w*=\S*\s+)*TMP_OK=1(?:\s|$)")
 # What the hook answers when check() gives a reason.
 DECISION = "deny"
+
+
+def claude_root():
+    """Claude Code's own folder in /tmp for this user."""
+    return f"/private/tmp/claude-{os.getuid()}"
+
+
+def session_dir(payload):
+    """The session's folder under Claude Code's, if the payload names one that exists.
+
+    The folder is <root>/<project>/<session_id>. The project is the cwd with every
+    character other than a letter or digit turned into `-`; when that folder is not
+    there (a subagent can run elsewhere), the one folder named after the session id
+    under the root is taken. Anything unclear gives None.
+    """
+    root = claude_root()
+    session = payload.get("session_id")
+    if not isinstance(session, str) or not SESSION.match(session):
+        return None
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        guess = os.path.join(root, re.sub(r"[^A-Za-z0-9]", "-", cwd), session)
+        if os.path.isdir(guess):
+            return guess
+    try:
+        found = [os.path.join(root, name, session) for name in sorted(os.listdir(root))]
+    except OSError:
+        return None
+    found = [path for path in found if os.path.isdir(path)]
+    return found[0] if len(found) == 1 else None
+
+
+def where(payload):
+    """Where to put temporary files: the scratchpad folder when the payload names a
+    session folder that exists, else the old pointer to the system prompt."""
+    session = session_dir(payload)
+    if session is None:
+        return "the scratchpad directory the system prompt names (under /private/tmp/claude-<uid>/)"
+    return f"{session}/scratchpad (run mkdir -p on it first if it does not exist yet)"
 
 
 def own(rest):
@@ -104,17 +145,16 @@ def reason(payload):
             return None
         return (
             f"This command uses {path}, which is outside the session's scratchpad. Put "
-            f"temporary files in the scratchpad directory the system prompt names (under "
-            f"/private/tmp/claude-<uid>/), and branch work in a worktree beside the "
-            f"repository. If the user asked for this path, or the command only mentions "
+            f"temporary files in {where(payload)}, and branch work in a worktree beside "
+            f"the repository. If the user asked for this path, or the command only mentions "
             f"it, run it again with TMP_OK=1 in front."
         )
     path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
     if as_path(path) is None:
         return None
     return (
-        f"{path} is outside the session's scratchpad. Write the file in the scratchpad "
-        f"directory the system prompt names (under /private/tmp/claude-<uid>/). If the "
+        f"{path} is outside the session's scratchpad. Write the file in "
+        f"{where(payload)}. If the "
         f"user asked for this path, write it from Bash with TMP_OK=1 in front."
     )
 

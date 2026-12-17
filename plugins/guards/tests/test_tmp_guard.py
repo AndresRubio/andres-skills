@@ -8,9 +8,14 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 _HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "tmp_guard.py")
+sys.path.insert(0, os.path.dirname(_HOOK))
+import tmp_guard  # noqa: E402
+
 _SCRATCH = "/private/tmp/claude-501/-Users-me-repo/0f5a05a9/scratchpad"
 
 
@@ -136,6 +141,88 @@ class TmpGuardTest(unittest.TestCase):
         for tool_name, tool_input in FILES_PASSED:
             with self.subTest(tool=tool_name, path=tool_input.get("file_path")):
                 self.assertIsNone(decision(tool_name, tool_input))
+
+
+SID = "0f5a05a9-1111-4222-8333-444455556666"
+FALLBACK = "the scratchpad directory the system prompt names (under /private/tmp/claude-<uid>/)"
+
+
+class NamedScratchpadTest(unittest.TestCase):
+    """The refusal names a folder only when the session folder exists under the root."""
+
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        patcher = mock.patch.object(tmp_guard, "claude_root", return_value=self.root.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def make(self, project, session=SID):
+        path = os.path.join(self.root.name, project, session)
+        os.makedirs(path)
+        return path
+
+    def both(self, **fields):
+        bash = {"tool_name": "Bash", "tool_input": {"command": "ls /tmp/x"}, **fields}
+        write = {"tool_name": "Write", "tool_input": {"file_path": "/tmp/x"}, **fields}
+        return tmp_guard.check(bash), tmp_guard.check(write)
+
+    def test_the_folder_from_cwd_is_named_in_both_messages(self):
+        session = self.make("-Users-me-my-repo")
+        for why in self.both(session_id=SID, cwd="/Users/me/my.repo"):
+            self.assertIn(f"{session}/scratchpad", why)
+            self.assertIn("mkdir -p", why)
+            self.assertNotIn("system prompt", why)
+
+    def test_the_only_folder_with_the_session_id_is_named_when_cwd_differs(self):
+        session = self.make("-Users-me-other")
+        self.make("-Users-me-third", "other-session")
+        for why in self.both(session_id=SID, cwd="/elsewhere"):
+            self.assertIn(f"{session}/scratchpad", why)
+        for why in self.both(session_id=SID):
+            self.assertIn(f"{session}/scratchpad", why)
+
+    def test_a_missing_session_folder_keeps_the_old_wording(self):
+        self.make("-Users-me-repo", "another-session")
+        for why in self.both(session_id=SID, cwd="/Users/me/repo"):
+            self.assertIn(FALLBACK, why)
+
+    def test_a_missing_root_keeps_the_old_wording(self):
+        self.root.cleanup()
+        for why in self.both(session_id=SID, cwd="/Users/me/repo"):
+            self.assertIn(FALLBACK, why)
+
+    def test_two_folders_with_the_session_id_are_not_guessed_between(self):
+        self.make("-a")
+        self.make("-b")
+        for why in self.both(session_id=SID, cwd="/c"):
+            self.assertIn(FALLBACK, why)
+
+    def test_a_missing_or_malformed_session_id_keeps_the_old_wording(self):
+        self.make("-Users-me-repo")
+        bad = [None, "", 5, ["x"], "..", "../x", "a/b", ".hidden", "a b", "x" * 200, "a\nb", SID + "\n"]
+        for value in bad:
+            with self.subTest(session_id=value):
+                for why in self.both(session_id=value, cwd="/Users/me/repo"):
+                    self.assertIn(FALLBACK, why)
+        for why in self.both(cwd="/Users/me/repo"):
+            self.assertIn(FALLBACK, why)
+
+    def test_a_malformed_cwd_does_not_crash(self):
+        self.make("-Users-me-repo")
+        for cwd in [None, 7, ["x"], "", "\x00"]:
+            with self.subTest(cwd=cwd):
+                for why in self.both(session_id=SID, cwd=cwd):
+                    self.assertIsInstance(why, str)
+
+    def test_what_is_refused_and_allowed_does_not_change(self):
+        self.make("-Users-me-repo")
+        extra = {"session_id": SID, "cwd": "/Users/me/repo"}
+        self.assertIsNone(tmp_guard.check({"tool_name": "Bash", "tool_input": {"command": "TMP_OK=1 ls /tmp"}, **extra}))
+        self.assertIsNone(tmp_guard.check({"tool_name": "Bash", "tool_input": {"command": "ls build/tmp"}, **extra}))
+        self.assertIsNone(tmp_guard.check({"tool_name": "Write", "tool_input": {"file_path": "/Users/me/a"}, **extra}))
+        self.assertIn("TMP_OK=1", self.both(**extra)[0])
+        self.assertIn("TMP_OK=1", self.both(**extra)[1])
 
 
 if __name__ == "__main__":
