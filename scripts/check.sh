@@ -2,8 +2,9 @@
 # The repository's check, run by the check-gate mod after a turn that changed code and by
 # .githooks/pre-commit before a commit. It runs only the checks the current changes
 # need: `npm run check` in plugins/issue-pipeline when that folder changed,
-# scripts/check-mods.sh for each mod folder that changed, and scripts/check-skills.py for
-# each skill folder that changed. A change to check-mods.sh or to a workflow runs every
+# scripts/check-mods.sh for each mod folder that changed, scripts/check-skills.py for
+# each skill folder that changed, and the widgets' tests when anything under widgets/
+# changed. A change to check-mods.sh or to a workflow other than widgets.yml runs every
 # mod's check; a change to check-skills.py or its tests runs those tests and every skill's
 # check. With nothing changed it ends at once.
 #   scripts/check.sh          checks what differs from origin/main plus the working tree
@@ -31,10 +32,12 @@ mods=''
 mods_all=0
 skills=''
 skills_all=0
+widgets=0
 if [ "$all" -eq 1 ]; then
   pipeline=1
   mods_all=1
   skills_all=1
+  widgets=1
 else
   for f in $(changed); do
     case $f in
@@ -53,6 +56,7 @@ else
         [ -d "skills/$skill" ] || continue
         case " $skills " in *" $skill "*) ;; *) skills="$skills $skill" ;; esac
         ;;
+      widgets/*|.github/workflows/widgets.yml) widgets=1 ;;
       scripts/check-skills.py|scripts/test_check_skills.py) skills_all=1 ;;
       scripts/check-mods.sh|.github/workflows/*) mods_all=1 ;;
     esac
@@ -84,10 +88,11 @@ if [ "$skills_all" -eq 1 ]; then
 elif [ -n "$skills" ]; then
   step "scripts/check-skills.py$skills" "scripts/check-skills.py$skills"
 fi
+[ "$widgets" -eq 1 ] && step "node --test widgets/" "node --test 'widgets/**/*.test.mjs'"
 
 if [ -n "$failed" ]; then
   echo "==> failed:$failed"
   exit 1
 fi
-[ "$ran" -eq 0 ] && echo "nothing under plugins/ or skills/ changed, so there is nothing to check"
+[ "$ran" -eq 0 ] && echo "nothing under plugins/, skills/ or widgets/ changed, so there is nothing to check"
 echo "==> all checks passed"

@@ -66,6 +66,16 @@ Agents a workflow script starts don't go through the `Agent` tool, so the check 
 
 To turn it off, run `claude plugin disable router@andres-skills`. That removes the check and the four agents together. To get one call past it, put `model` and `effort` on the call.
 
+## Widgets
+
+Home Screen widgets for the Claude app, kept with the scheduled task that refreshes them.
+
+| Widget | What it shows |
+|---|---|
+| [`ai-digest`](widgets/ai-digest/README.md) | Android widget: what the last [ai-digest](https://github.com/AndresRubio/ai-digest) run took in (stories, updates, topics, the last 12 runs) and the AI newsletters from the last six days in Gmail, with a reading view on tap. |
+
+Each widget's `widget.test.mjs` runs its `widget.js` against its sample data in [`widgets/runtime.mjs`](widgets/runtime.mjs), a stand-in for the app's widget runtime: `node --test 'widgets/**/*.test.mjs'`. `scripts/check.sh` and CI run them when `widgets/` changes.
+
 ## Install
 
 ```bash
@@ -83,11 +93,3 @@ Claude Code picks up skills in `~/.claude/skills/` automatically.
 ## Evals
 
 Each skill keeps its eval prompts and fixtures in `evals/`. See [`skills/five-dysfunctions/evals/README.md`](skills/five-dysfunctions/evals/README.md).
-
-## Widgets
-
-Home Screen widgets for the Claude app, kept with the scheduled task that refreshes them.
-
-| Widget | What it shows |
-|---|---|
-| [`ai-digest`](widgets/ai-digest/README.md) | Android widget: what the last [ai-digest](https://github.com/AndresRubio/ai-digest) run took in (stories, updates, topics, the last 12 runs) and the AI newsletters from the last six days in Gmail, with a reading view on tap. |

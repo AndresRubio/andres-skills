@@ -1,0 +1,19 @@
+name: widgets
+
+on:
+  push:
+    branches: [main]
+    paths: ['widgets/**', '.github/workflows/widgets.yml']
+  pull_request:
+    paths: ['widgets/**', '.github/workflows/widgets.yml']
+
+jobs:
+  widgets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Each widget's tests run its widget.js against its sample data in widgets/runtime.mjs.
+      - run: node --test 'widgets/**/*.test.mjs'

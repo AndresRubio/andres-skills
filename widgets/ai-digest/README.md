@@ -21,9 +21,10 @@ The full prompt of that task is in [`refresh-prompt.md`](refresh-prompt.md).
 
 | File | What it is |
 |---|---|
-| `widget.js` | The widget's layout and logic: small, medium and large sizes, the reading view, light and dark colours. |
+| `widget.js` | The widget's layout and logic: small, wide, tall and large sizes, the reading view, light and dark colours. |
 | `widget.json` | The widget's settings: the request it was built from, its look, the hosts it links to and its refresh schedule. |
 | `data.sample.json` | A sample of the data the widget reads, from the run of 2026-12-17. Mail links point to the Gmail home page and the list is cut to six mails. |
 | `refresh-prompt.md` | The prompt of the scheduled task that refreshes `data.json`. |
+| `widget.test.mjs` | Runs `widget.js` against `data.sample.json` in every size and view, also with empty and malformed data, in [`../runtime.mjs`](../runtime.mjs), a stand-in for the app's widget runtime. It also checks that links go only to the hosts in `widget.json` and that the sample has the keys the widget reads. |
 
 The artifact type's own files (`index.html`, `SKILL.md`, `artifact-type/`) belong to the Claude app and are not copied here.
