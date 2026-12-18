@@ -342,6 +342,22 @@ test('pipeline-ship checks in code that the session started, against the pipelin
   assert.match(afterClaude, /if: \$\{\{ always\(\) \}\}\n\s+env:\n\s+GH_TOKEN: \$\{\{ github\.token \}\}\n[\s\S]*?KEY: \$\{\{ needs\.route\.outputs\.key \}\}\n\s+run: node "\S*pipeline\.mjs" ship-status --home "\$ISSUE_PIPELINE_HOME" --repo \$\{\{ github\.repository \}\} --key "\$KEY" --since "\$ATTEMPT_STARTED" --execution-file "\$RUNNER_TEMP\/claude-execution-output\.json" --post-missing$/m);
 });
 
+test('pipeline-ship keeps the session log as an artifact, and only from a private repository', () => {
+  const t = rendered('pipeline-ship.yml');
+  const ship = t.slice(t.indexOf('\n  ship:\n'));
+  const step = ship.slice(ship.indexOf('- name: Keep the session log'));
+  assert.ok(ship.indexOf('- name: Keep the session log') > ship.indexOf('uses: anthropics/claude-code-action@'), 'after the Claude step');
+  // claude-code-action hides the session because a public repository's logs are public; the
+  // artifact would undo that, so it is uploaded only where only collaborators can read it.
+  assert.match(step, /^        if: \$\{\{ always\(\) && github\.event\.repository\.private \}\}$/m);
+  assert.match(step, /^        uses: actions\/upload-artifact@v4$/m);
+  assert.match(step, /^          path: \$\{\{ runner\.temp \}\}\/claude-execution-output\.json$/m);
+  assert.match(step, /^          name: session-log-attempt-\$\{\{ github\.run_attempt \}\}$/m);
+  assert.match(step, /^          retention-days: 7$/m);
+  assert.match(step, /^          if-no-files-found: ignore$/m);
+  assert.equal((t.match(/upload-artifact/g) ?? []).length, 1);
+});
+
 test('pipeline-ready reads checks with the workflow token: checks and statuses read, ISSUE_PIPELINE_CHECKS_TOKEN only on Decide and act', () => {
   const t = rendered('pipeline-ready.yml');
   assert.match(t, /actions: write\n\s+checks: read\n\s+statuses: read\n/);

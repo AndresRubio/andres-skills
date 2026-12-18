@@ -120,9 +120,22 @@ jobs:
             --max-budget-usd 25
             --allowedTools "Bash,Read,Write,Edit,Glob,Grep,Skill,Agent,Task"
             --disallowedTools "Bash(gh pr merge:*),Bash(gh pr review:*),Bash(git push --force:*),Bash(git push -f:*),ScheduleWakeup,CronCreate,Monitor,Workflow,RemoteTrigger"
-      # A session can end as a success having done nothing (refused its tools, no login, skill not loaded)
-      # or having taken the lock and stopped. Setup creates the run folder before anything else, and
-      # every proper ending releases the lock, so the CLI looks for both and parks the issue otherwise.
+      # The session's own log, which the action hides from the job log because a public repository's
+      # logs are public. Kept only where collaborators alone can read it, for a week, so that a run
+      # that stopped early can be read afterwards: the check below gives only tool names.
+      - name: Keep the session log
+        if: ${{ always() && github.event.repository.private }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-log-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/claude-execution-output.json
+          retention-days: 7
+          if-no-files-found: ignore
+      # A session can end as a success having done nothing (refused its tools, no login, skill not loaded),
+      # having stopped before the lock without recording why, or having taken the lock and stopped.
+      # Setup creates the run folder before anything else, a stop before the lock that a stage means
+      # records its reason, and every proper ending releases the lock, so the CLI looks for all three
+      # and parks the issue otherwise.
       - name: Check that the run started and ended properly
         # Also after a timeout or a cancel: a run that reaches the time limit is the one most likely to hold the lock.
         if: ${{ always() }}

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { sessionStarted, lockLeft, endingEdits, sessionTrace } from '../skills/ship/scripts/lib/ship-status.mjs';
+import { sessionStarted, lockLeft, endingEdits, sessionTrace, stopReason, STOP_REASONS } from '../skills/ship/scripts/lib/ship-status.mjs';
 import { parseMarker } from '../skills/ship/scripts/lib/marker.mjs';
 import { normalizeComments, PR_FIELDS } from '../skills/ship/scripts/lib/github.mjs';
 import { sweepCandidates } from '../skills/ship/scripts/lib/sweep.mjs';
@@ -38,6 +38,13 @@ function homeWith(...entries) {
 }
 const STARTED = () => homeWith('runs/run-a1B2c3');
 const EMPTY = () => homeWith('runs');
+// A home whose session stopped before the lock on purpose and said why, as `pipeline.mjs stopped` leaves it.
+function stoppedHome(reason) {
+  const home = STARTED();
+  const r = runCli(['stopped', '--run-dir', path.join(home, 'runs/run-a1B2c3'), '--reason', reason]);
+  assert.equal(r.code, 0, r.stderr);
+  return home;
+}
 
 function status(home, routes, { key = '7', since = SINCE, executionFile } = {}) {
   const dir = fakeGh(routes);
@@ -223,11 +230,66 @@ test('CLI ship-status --post-missing names the refused tools of a session that n
 });
 
 test('CLI ship-status --post-missing leaves alone a lock that an earlier attempt of this run took', () => {
-  // Attempt 1 died holding the lock. Attempt 2 stopped at stage 0 behind it and changed nothing.
-  const { r, calls } = status(STARTED(), { [COMMENTS]: [[comment('lock', RUN, 3)]], [LABELS]: labels('pipeline', 'pipeline-working') });
+  // Attempt 1 died holding the lock. Attempt 2 stopped at stage 0 behind it, said why, and changed nothing.
+  const { r, calls } = status(stoppedHome('not-eligible'), { [COMMENTS]: [[comment('lock', RUN, 3)]], [LABELS]: labels('pipeline', 'pipeline-working') });
   assert.equal(r.code, 0, r.stderr);
-  assert.deepEqual(r.json(), { started: true });
+  assert.deepEqual(r.json(), { started: true, stopped: 'not-eligible' });
   assert.deepEqual(calls(), [COMMENTS, LABELS]);
+});
+
+test('CLI stopped records why a session stopped before the lock, from a fixed list of reasons', () => {
+  const home = STARTED();
+  const runDir = path.join(home, 'runs/run-a1B2c3');
+  assert.equal(stopReason(home), null, 'no reason until one is recorded');
+  const r = runCli(['stopped', '--run-dir', runDir, '--reason', 'locked']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(r.json(), { stopped: 'locked' });
+  assert.equal(stopReason(home), 'locked');
+  // Only a listed reason is taken: the check prints it, so nothing else can reach the job's output.
+  const odd = runCli(['stopped', '--run-dir', runDir, '--reason', 'because I said so']);
+  assert.equal(odd.code, 2);
+  assert.match(odd.stderr, /--reason must be one of/);
+  for (const reason of STOP_REASONS) assert.match(odd.stderr, new RegExp(reason));
+  assert.equal(stopReason(home), 'locked', 'a refused reason leaves the recorded one');
+  // A file that is not what the command writes counts as no reason.
+  for (const text of ['not json', '{"reason":"made-up"}', '[]', 'null']) {
+    const other = STARTED();
+    writeFileSync(path.join(other, 'runs/run-a1B2c3/stopped.json'), text);
+    assert.equal(stopReason(other), null, text);
+  }
+  assert.equal(stopReason(EMPTY()), null);
+});
+
+test('CLI ship-status --post-missing exits 0 for a session that stopped before the lock and said why', () => {
+  for (const reason of STOP_REASONS) {
+    const { r, calls } = status(stoppedHome(reason), { [COMMENTS]: [[comment('lock', OTHER, 1), comment('report', OTHER, 2)]], [LABELS]: labels('pipeline') });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(r.json(), { started: true, stopped: reason });
+    assert.deepEqual(calls(), [COMMENTS, LABELS], 'nothing is posted and no label changes');
+  }
+});
+
+test('CLI ship-status --post-missing parks the issue of a session that stopped before the lock without saying why', () => {
+  // The fix run on pull request 35 of the private sandbox, 2026-12-18: Setup ran, then the session
+  // ended as a success after 9 turns with no lock, no comment and pipeline-fix still on the PR.
+  const pr = { number: 12, headRefName: 'pipeline/7-wrong-month', labels: [] };
+  const file = executionFile([toolUse('Bash'), toolUse('Read'), result()]);
+  const earlier = [comment('lock', OTHER, 1), comment('report', OTHER, 2)];
+  const { r, calls, body } = status(STARTED(), { [PR_VIEW]: pr, [COMMENTS]: [earlier], [LABELS]: labels('pipeline', 'pipeline-go'), [POST]: 'url', [PARK]: 'url' }, { key: 'PR-12', executionFile: file });
+  assert.equal(r.code, 1, r.stderr);
+  assert.deepEqual(r.json(), { started: true, locked: false, source: 'posted' });
+  // pipeline-go stays: the session took no lock, so it used no approval.
+  assert.deepEqual(calls(), [PR_VIEW, COMMENTS, LABELS, POST, PARK]);
+  assert.deepEqual({ kind: parseMarker(body()).kind, run: parseMarker(body()).run }, { kind: 'blocked', run: RUN });
+  assert.match(body(), /stopped before taking the lock/);
+  assert.match(body(), /https:\/\/github\.com\/o\/r\/actions\/runs\/99/);
+  assert.match(body(), /\n\nFrom the session's log, tool names only: its last tool calls were `Bash`, `Read`\.\n\nReply here once/);
+  assert.doesNotMatch(body(), /did not start/);
+  // With another run's lock and pipeline-go both on, the approval goes, as for a session that never started.
+  const stuck = status(STARTED(), { [COMMENTS]: [[comment('lock', OTHER, 1)]], [LABELS]: labels('pipeline', 'pipeline-working', 'pipeline-go'), [POST]: 'url', [PARK]: 'url', [NO_GO]: 'url' });
+  assert.equal(stuck.r.code, 1, stuck.r.stderr);
+  assert.deepEqual(stuck.calls(), [COMMENTS, LABELS, POST, PARK, NO_GO]);
+  assert.match(stuck.body(), /`pipeline-go` was removed/);
 });
 
 test('CLI ship-status --post-missing finishes the labels of an attempt that posted its ending comment and stopped', () => {

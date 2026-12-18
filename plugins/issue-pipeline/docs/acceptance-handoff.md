@@ -60,7 +60,7 @@ What went wrong, in the order it appeared:
 6. With a working token the third run still did nothing. Claude Code in a headless run denies Bash and file writes unless `--allowedTools` names them, and `claude-code-action` adds none in agent mode. The session had three permission denials, ended after 13 seconds, and reported success. The spec (§6.2) asks for `--allowedTools` limited to what the stages need, and the templates had none. They now allow `Bash,Read,Write,Edit,Glob,Grep,Skill,Agent,Task,TodoWrite` for ship and `Bash,Read,Write,Glob,Grep` for review and score. A local `claude -p` with `--setting-sources project` showed the denial without the list, the commands running with it, and `git push --force` and `gh pr merge` still refused by `--disallowedTools`.
 7. That third run finished green. A ship run in which Claude gives up leaves the workflow successful, the issue labelled and no comment, so nothing tells the owner and the sweep starts the issue again every 30 minutes at a few cents a time. Version 0.3.1 adds a step after the Claude step, `pipeline.mjs ship-status`, that looks for the run folder Setup creates. When there is none, and the run posted no comment of its own, it posts a `blocked` comment, adds `needs-decision` and fails the job. It has not run in Actions yet.
 8. A workflow changed on a branch cannot be tried before it is merged. A `workflow_dispatch` of `pipeline-ship` from the fix branch ended in 40 seconds with "Skipping action due to workflow validation": `claude-code-action` refuses to run unless the workflow file is identical to the one on the default branch. Every workflow fix therefore needs a merge by the owner before a run can test it.
-9. The stages name skills from `superpowers` and `mattpocock-skills` (writing-plans, test-driven-development, code-review, research and others), and the README lists both plugins as requirements. On the runner only `issue-pipeline` is loaded, through `--plugin-dir`. No run has gone far enough to show what the agent does without them. The spec (§6.2, §10) wants dependencies pinned to a tag or commit, so adding them is a decision for the owner. Since 0.3.11 the ship workflow loads both, each pinned to a commit. No Actions run has shown it yet.
+9. The stages name skills from `superpowers` and `mattpocock-skills` (writing-plans, test-driven-development, code-review, research and others), and the README lists both plugins as requirements. On the runner only `issue-pipeline` is loaded, through `--plugin-dir`. No run has gone far enough to show what the agent does without them. The spec (§6.2, §10) wants dependencies pinned to a tag or commit, so adding them is a decision for the owner. Since 0.3.11 the ship workflow loads both, each pinned to a commit, and the 0.3.11 trial on 2026-12-18 showed them in use: the build of issue 15 ran subagent-driven-development and left its ledger in progress.md.
 10. No `schedule` run of `pipeline-ready` appeared in either sandbox in the two and a half hours after the merge. Every run so far came from a pull request event, a `workflow_run` or a manual dispatch, so the 30-minute sweep has not been seen working.
 11. `scanText: pathological 200 KB inputs scan in linear time` in `test/hydrate.test.mjs` failed once with 587 ms against its 500 ms limit while the machine was busy, and passed on the next two runs.
 
@@ -495,6 +495,35 @@ Still open:
 - Whether `pipeline-ready` needs both `checks: read` and `statuses: read`. The run had both, so it cannot tell. Finding out takes a run with one of them removed.
 - Not yet seen in Actions on 0.3.9 or later: a split, a sub-issue starting from its own label, and whether webhook payloads carry `issue_dependencies_summary`.
 - The public sandbox still pins `issue-pipeline--v0.3.8`. It moves to 0.3.10 in one pull request.
+
+## The 0.3.11 trial on the private sandbox, 2026-12-18
+
+0.3.11 had no tag yet, so pull request 34 of the private sandbox regenerated the four workflows with `--plugin-ref main`. The owner allowed that merge in the session, and it went in as `cd5ef47`. The workflows clone a branch or a tag and never a commit, so until the tag exists the sandbox runs whatever `main` holds. Then issue 15, "Archive items instead of deleting them", got the `pipeline` label.
+
+| Time (UTC) | Run | What happened | Cost |
+|---|---|---|---|
+| 00:25 | `pipeline-ship` 50192152912 | graded `fork`: a change to the data model, and 6 assumptions against a limit of 3. Posted 4 questions and added `needs-decision`. 33 turns in 142 seconds | 0.56 dollars |
+| 07:27 | `pipeline-ship` 50248297841, after the owner added `pipeline-go` | stages 0 to 10 in 788 seconds and 145 turns, and opened pull request 35 | 4.12 dollars |
+| 07:41 | `pipeline-review` 50250182057 | `revision-needed` at head `28a19b1` on `claude-fable-5-2`, 27 turns in 237 seconds. Its one Important finding: the evidence lacks screenshots for three acceptance criteria. The reviewer drove the preview itself and saw the behaviour work | 2.44 dollars |
+| 07:46 | `pipeline-ship` 50250877042, started by `pipeline-fix` | ran Setup and ended as a success after 9 turns in 17 seconds, with no lock, no comment and no commit. The end-of-run check said `{"started":true}` and changed nothing | 0.13 dollars |
+| 10:03 | the same run again, in debug mode | the same 9 turns, the same silence | 0.17 dollars |
+
+What it settled:
+
+- The ship job loads `superpowers` and `mattpocock-skills` in Actions. Stage 6 had four tasks, so it took the subagent-driven-development path: Sonnet implementers, a review after each task, and a final review of the whole branch on Opus that said "Ready to merge". The ledger went into progress.md, and the pull request body has the new Rulings section with three deferred minor findings.
+- `claude-fable-5-2` works as the reviewer.
+
+What it found:
+
+- A session that stops before the lock without saying why went unnoticed. The fix run left `pipeline-fix` on pull request 35 and a red `pipeline-review` check, and nothing would start it again. Debug mode does not show the session either: the action prints only its first and last message.
+- The cause is still unknown. Replaying fix mode's steps 1 to 6 by hand passed every check: the branch is a pipeline branch, the config is on, issue 15 is not locked, and the run guard allows every command. The same prompt run locally on the same merge commit, with the same three plugins and environment and a cap of 10 turns, went past the point where Actions stopped and was about to take the lock. So it is something in Actions. One guess, not confirmed: the token the session's `gh` gets cannot read `statusCheckRollup`, which fix mode's step 2 asks for, as `PIPELINE_TOKEN` could not in `pipeline-ready`. The Claude app itself has checks write and statuses read.
+
+What changed on `main` after it, in 0.3.11 still:
+
+- Every stop before the lock that a stage makes on purpose now carries a reason code, and in automatic mode the session records it with `pipeline.mjs stopped`. The end-of-run check parks the issue of a session that stopped before the lock without one, with a `blocked` comment that names its last tools, and `needs-decision`.
+- On a private repository the ship job keeps the session's own log, `claude-execution-output.json`, as an artifact for 7 days. A public repository does not, because its artifacts are public too.
+
+Next: move the sandbox's workflows to the new templates and add `pipeline-fix` to pull request 35 again, then read the artifact. Tag `issue-pipeline--v0.3.11` only once a fix run started by `pipeline-fix` has worked in Actions.
 
 ## Conventions this work followed
 

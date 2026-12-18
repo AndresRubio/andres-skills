@@ -4,6 +4,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { COMMANDS } from '../skills/ship/scripts/lib/commands.mjs';
 import { MARKER_KINDS } from '../skills/ship/scripts/lib/marker.mjs';
+import { STOP_REASONS } from '../skills/ship/scripts/lib/ship-status.mjs';
 import { SKILL_DIR, read, headings, markdownFiles, section, step } from './helpers/skill.mjs';
 
 // The ship skill's text against the code and against itself: every CLI command it names exists,
@@ -20,6 +21,21 @@ test('every node "$PIPELINE" <command> reference names a real command', () => {
       assert.ok(m[1] in COMMANDS, `${path.relative(SKILL_DIR, file)} references unknown command "${m[1]}"`);
     }
   }
+});
+
+test('every stop before the lock names a reason the CLI takes, and every reason has a stop', () => {
+  // ship-status parks the issue of a session that stopped before the lock without recording a
+  // reason, so a stop the stages mean to make has to carry one, and only one the CLI accepts.
+  const used = new Set();
+  for (const file of ['stages/00-resolve.md', 'stages/fix.md']) {
+    for (const m of read(file).matchAll(/stop before the lock \(`([^`]+)`\)/g)) {
+      assert.ok(STOP_REASONS.includes(m[1]), `${file} names unknown stop reason "${m[1]}"`);
+      used.add(m[1]);
+    }
+  }
+  assert.deepEqual([...used].sort(), [...STOP_REASONS].sort(), 'every reason the CLI takes is used by a stage');
+  const procedure = read('SKILL.md').split('## Stop procedure')[1]?.split('\n## ')[0] ?? '';
+  assert.match(procedure, /stop before the lock[\s\S]*`node "\$PIPELINE" stopped --run-dir "\$RUN_DIR" --reason <code>`/);
 });
 
 test('every tracker:<op> reference is defined by the GitHub adapter', () => {

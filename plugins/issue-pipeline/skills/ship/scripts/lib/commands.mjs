@@ -22,7 +22,7 @@ import { STAGE_POLICY, stageMark, readStages, stageTimings, loadUsage, buildRun,
 import { runReady, realDeps } from './ready-run.mjs';
 import { runSweep, realSweepDeps } from './sweep-run.mjs';
 import { laneTarget } from './lane.mjs';
-import { sessionStarted, sessionTrace, notStartedBody, notStartedEdits, attemptComments, lockLeft, endingEdits, stoppedBody } from './ship-status.mjs';
+import { sessionStarted, sessionTrace, notStartedBody, notStartedEdits, attemptComments, lockLeft, endingEdits, stoppedBody, STOP_REASONS, recordStop, stopReason, stoppedBeforeLockBody } from './ship-status.mjs';
 import { defaultVars, installFiles } from './setup.mjs';
 import { formatScoreBody } from './score.mjs';
 import { hydrate } from './hydrate-run.mjs';
@@ -201,9 +201,18 @@ export const COMMANDS = {
     }
     throw new ExitError({ verdict: 'human-decision-needed', source: 'missing' });
   },
+  // A stop before the lock that a stage makes on purpose: records which one, so that ship-status
+  // leaves the issue alone. Only a reason from STOP_REASONS is taken.
+  stopped: (argv) => {
+    const v = parse(argv, { 'run-dir': { type: 'string' }, reason: { type: 'string' } });
+    required(v, 'run-dir', 'reason');
+    if (!STOP_REASONS.includes(v.reason)) throw new UsageError(`--reason must be one of ${STOP_REASONS.join(', ')}`);
+    return recordStop(v['run-dir'], v.reason);
+  },
   // After the Claude step of pipeline-ship: did this attempt start, and did it end properly? A session
-  // can end as a success having done nothing, or having taken the lock and stopped. With
-  // --post-missing, either case gets a `blocked` comment and `needs-decision` on the issue and exit 1,
+  // can end as a success having done nothing, having stopped before the lock without recording why
+  // (`stopped`), or having taken the lock and stopped. With
+  // --post-missing, each case gets a `blocked` comment and `needs-decision` on the issue and exit 1,
   // so the owner hears about it and the sweep stops starting the issue again; a lock this attempt
   // left behind is released too. An attempt that posted its ending comment and stopped before
   // changing the labels gets those label changes and exit 0. --since is when this attempt began: an earlier attempt of the same
@@ -230,11 +239,21 @@ export const COMMANDS = {
     const edit = (flag, label) => ghText(['issue', 'edit', issue, '--repo', v.repo, flag, label]);
     // The run folder is looked for where the workflow says the home is. An attempt that commented on
     // the issue started, wherever its folder went, so it is never told that it did not.
-    if (!folder && attemptComments(run, comments, v.since).length === 0) {
+    const commented = attemptComments(run, comments, v.since).length > 0;
+    if (!folder && !commented) {
       const edits = notStartedEdits(labels);
       postIssueComment(v.repo, issue, notStartedBody(formatMarker('blocked', { run }), run, edits, sessionTrace(v['execution-file'])));
       for (const [flag, label] of edits) edit(flag, label);
       throw new ExitError({ started: false, source: 'posted' });
+    }
+    // Every lock comes with a comment, so an attempt that posted nothing never took it.
+    if (!commented) {
+      const reason = stopReason(v.home);
+      if (reason) return { started: true, stopped: reason };
+      const edits = notStartedEdits(labels);
+      postIssueComment(v.repo, issue, stoppedBeforeLockBody(formatMarker('blocked', { run }), run, edits, sessionTrace(v['execution-file'])));
+      for (const [flag, label] of edits) edit(flag, label);
+      throw new ExitError({ started: true, locked: false, source: 'posted' });
     }
     const lock = lockLeft(run, { labels, comments, since: v.since });
     if (lock.left === 'held') {

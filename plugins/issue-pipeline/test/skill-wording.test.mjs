@@ -72,7 +72,7 @@ test('stage 2 research runs as a foreground subagent (B8)', () => {
 
 test('fix mode checks config, forked PRs and the fix-run cap with the trust flags (B9)', () => {
   const fix = read('stages/fix.md');
-  assert.match(fix, /`enabled` false: stop and change nothing/);
+  assert.match(fix, /`enabled` false: stop before the lock \(`disabled`\)/);
   assert.match(fix, /Linear adapter arrives in Phase 3/);
   assert.match(fix, /isCrossRepository/);
   assert.match(fix, /PRs from forks aren't worked by the pipeline/);
