@@ -567,3 +567,11 @@ test('when the split cannot finish, the blocked comment is tried once and the ru
 test('the GitHub tracker adds labels to an issue other than NUMBER when told to', () => {
   assert.match(section(read('trackers/github.md'), 'add-labels'), /gh issue edit "<issue>" --repo "\$REPO" --add-label/);
 });
+
+test('fix mode reads the pull request with its checks through the pr command, never with its own gh pr view', () => {
+  const fix = read('stages/fix.md');
+  const step2 = fix.match(/^2\. .*$/m)?.[0] ?? '';
+  assert.match(step2, /^2\. `node "\$PIPELINE" pr <PR> --repo "\$REPO" > "\$RUN_DIR\/pr\.json"`/);
+  assert.match(step2, /ISSUE_PIPELINE_CHECKS_TOKEN/);
+  assert.doesNotMatch(fix, /gh pr view[^`]*statusCheckRollup/);
+});
