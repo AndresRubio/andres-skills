@@ -83,3 +83,11 @@ Claude Code picks up skills in `~/.claude/skills/` automatically.
 ## Evals
 
 Each skill keeps its eval prompts and fixtures in `evals/`. See [`skills/five-dysfunctions/evals/README.md`](skills/five-dysfunctions/evals/README.md).
+
+## Widgets
+
+Home Screen widgets for the Claude app, kept with the scheduled task that refreshes them.
+
+| Widget | What it shows |
+|---|---|
+| [`ai-digest`](widgets/ai-digest/README.md) | Android widget: what the last [ai-digest](https://github.com/AndresRubio/ai-digest) run took in (stories, updates, topics, the last 12 runs) and the AI newsletters from the last six days in Gmail, with a reading view on tap. |

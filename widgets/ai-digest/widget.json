@@ -1,0 +1,4 @@
+{"harness": "2.0", "platform": "android", "name": "AI Digest", "prompt": "I want to have a clear picture of the data ingested by my repo AI digest, and also all news regarding AI that are in my email. Change: I want to click and see the information (a mail's summary and today's stories inside the widget)",
+"look": {"level": 2, "style": "Topic keys", "move": "keys", "idea": "What the digest took in, and AI mail waiting", "hero": "stories in the last digest run", "archetype": "tiles", "palette": "violet", "type": "default; label 15, hero 34, rows 13 over 13 (15 in large), list head 15 SemiBold"},
+"hosts": ["mail.google.com", "andresrubio.github.io"], "connector": null, "feed": true,
+"updates": [{"kind": "routine", "origin": "inferred", "cron": "CRON_TZ=Europe/Madrid 14 9 * * 1-5", "reads": ["Gmail"]}, {"kind": "clock", "origin": "inferred", "every": 1440}]}

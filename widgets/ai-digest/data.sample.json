@@ -1,0 +1,170 @@
+{
+ "at": "2026-12-17T08:15:30Z",
+ "day": "2026-12-17",
+ "stories": 28,
+ "updates": 2,
+ "topics": [
+  0,
+  2,
+  4,
+  5,
+  6,
+  7,
+  8
+ ],
+ "runs": [
+  {
+   "day": "2026-12-01",
+   "n": 9
+  },
+  {
+   "day": "2026-12-02",
+   "n": 22
+  },
+  {
+   "day": "2026-12-03",
+   "n": 16
+  },
+  {
+   "day": "2026-12-04",
+   "n": 21
+  },
+  {
+   "day": "2026-12-09",
+   "n": 57
+  },
+  {
+   "day": "2026-12-10",
+   "n": 5
+  },
+  {
+   "day": "2026-12-11",
+   "n": 24
+  },
+  {
+   "day": "2026-12-13",
+   "n": 15
+  },
+  {
+   "day": "2026-12-14",
+   "n": 0
+  },
+  {
+   "day": "2026-12-15",
+   "n": 12
+  },
+  {
+   "day": "2026-12-16",
+   "n": 15
+  },
+  {
+   "day": "2026-12-17",
+   "n": 28
+  }
+ ],
+ "page": "https://andresrubio.github.io/ai-digest/daily/2026-12-17.html",
+ "today": [
+  {
+   "topic": 0,
+   "text": "Anthropic had about 43,000 agents running at once in October, eight per employee; a paper shows 17 agents repeating shared facts until accuracy falls to 10.2%; Paradigm opens the Nanocode cloud harness.",
+   "url": "https://andresrubio.github.io/ai-digest/topics/agents.html"
+  },
+  {
+   "topic": 2,
+   "text": "Openpilot 1.0 stops for red lights and slows for curves by default, with a model improved by reinforcement learning in simulation.",
+   "url": "https://andresrubio.github.io/ai-digest/topics/embodied-and-robotics.html"
+  },
+  {
+   "topic": 4,
+   "text": "Nvidia reportedly halts shipments to China of three chips it is still allowed to sell there.",
+   "url": "https://andresrubio.github.io/ai-digest/topics/industry-and-business.html"
+  },
+  {
+   "topic": 5,
+   "text": "InferGen compiles PyTorch models for vLLM or SGLang in under 30 seconds; Diffusers.js generates images, video and music in the browser; OpenRouter merges judging and extraction into one request.",
+   "url": "https://andresrubio.github.io/ai-digest/topics/infrastructure.html"
+  },
+  {
+   "topic": 6,
+   "text": "Gemini Decision 2 ties for first at 79 on the AA Decision Index; NVIDIA opens an 8B decision model; Lyria 4 edits one part of a song; Perplexity opens the 321B Hydra 1 Flash.",
+   "url": "https://andresrubio.github.io/ai-digest/topics/model-releases.html"
+  },
+  {
+   "topic": 7,
+   "text": "OpenAI posts claimed proofs of Beal's conjecture and the extended Riemann hypothesis with Lean files; hash tables are proved to need randomness.",
+   "url": "https://andresrubio.github.io/ai-digest/topics/research-papers.html"
+  },
+  {
+   "topic": 8,
+   "text": "OpenAI shows a model steering an exploit live against NGINX; METR measures how well agents hide side tasks across 1.64 million observations; Allstate blames AI-driven attacks for its outage.",
+   "url": "https://andresrubio.github.io/ai-digest/topics/safety-and-policy.html"
+  },
+  {
+   "topic": 9,
+   "text": "Factory's Workstreams keeps agent teams on one goal for months; GitHub pull requests get an Artifacts tab; Claude Code gains two-way voice and MCP events in beta.",
+   "url": "https://andresrubio.github.io/ai-digest/topics/tools-and-devex.html"
+  }
+ ],
+ "mails": [
+  {
+   "id": "1a2819f12ad52ad3",
+   "from": "MarkTechPost",
+   "subject": "7+ AI signals: DeepSeek V4.1 Flash 1214, GPT-6.3 Astra, Nemotron Decision, AI AppSec",
+   "short": "DeepSeek V4.1 Flash, GPT-6.3 Astra",
+   "summary": "DeepSeek's open flash model can now click, type and scroll. GPT-6.3 Astra thinks for up to 24 hours.",
+   "at": "2026-12-17 01:30",
+   "unread": true,
+   "url": "https://mail.google.com/"
+  },
+  {
+   "id": "1a27f51635113993",
+   "from": "TLDR AI",
+   "subject": "Gemini Decision 2, Lyria 4, Beal proof",
+   "short": "Gemini Decision 2, Lyria 4, Beal",
+   "summary": "Google has released Gemini Decision 2, a faster and more accurate version of its decision model.",
+   "at": "2026-12-16 14:46",
+   "unread": true,
+   "url": "https://mail.google.com/"
+  },
+  {
+   "id": "1a27f35f18d9e6cd",
+   "from": "AlphaSignal",
+   "subject": "OpenCode free model, Google hash proof, Claude voice",
+   "short": "OpenCode free model, Claude voice",
+   "summary": "DeepSeek V4.1 Flash: 200K context, zero retention, daily cap drains in 20 min. Plus Claude Code now speaks back.",
+   "at": "2026-12-16 14:16",
+   "unread": true,
+   "url": "https://mail.google.com/"
+  },
+  {
+   "id": "1a27f2b82a935074",
+   "from": "The Code",
+   "subject": "Factory's always-on agent teammates",
+   "short": "Factory's always-on agent teammates",
+   "summary": "Also: a senior dev's agentic workflow.",
+   "at": "2026-12-16 14:04",
+   "unread": true,
+   "url": "https://mail.google.com/"
+  },
+  {
+   "id": "1a27ec134ec28a75",
+   "from": "Forward Future",
+   "subject": "Should Everyone Get an AI Dividend?",
+   "short": "Should Everyone Get an AI Dividend?",
+   "summary": "Anthropic's agent army, OpenAI's human oversight, NVIDIA's China pause, cheaper AI power and Amazon's chip payments.",
+   "at": "2026-12-16 12:08",
+   "unread": true,
+   "url": "https://mail.google.com/"
+  },
+  {
+   "id": "1a27ea239bbf23f4",
+   "from": "TLDR",
+   "subject": "Anthropic biology, Boston Dynamics humanoids, pull request artifacts",
+   "short": "Anthropic biology, BD humanoids",
+   "summary": "Anthropic CEO Dario Amodei has become very involved in the company's efforts to make AI more useful for biology research.",
+   "at": "2026-12-16 11:34",
+   "unread": true,
+   "url": "https://mail.google.com/"
+  }
+ ]
+}
