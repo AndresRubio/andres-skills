@@ -12,6 +12,7 @@ export const DEFAULTS = Object.freeze({
   localOnlyPaths: [],
   maxParallel: 2,
   maxPrSize: { files: 25, lines: 800 },
+  maxFixRounds: 3,
   lockTtlHours: 3,
   preview: null,
   hydrateHosts: ['github.com'],
@@ -42,6 +43,7 @@ export function validateConfig(raw) {
   if ('maxPrSize' in raw && !(raw.maxPrSize && isPosInt(raw.maxPrSize.files) && isPosInt(raw.maxPrSize.lines))) {
     problems.push('"maxPrSize" must be { "files": integer >= 1, "lines": integer >= 1 }');
   }
+  if ('maxFixRounds' in raw && !isPosInt(raw.maxFixRounds)) problems.push('"maxFixRounds" must be an integer >= 1');
   if ('lockTtlHours' in raw && !(typeof raw.lockTtlHours === 'number' && raw.lockTtlHours > 0)) {
     problems.push('"lockTtlHours" must be a number > 0');
   }

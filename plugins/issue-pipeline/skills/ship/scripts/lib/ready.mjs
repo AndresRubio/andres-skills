@@ -49,7 +49,9 @@ export function matchesProtected(file, patterns) {
   });
 }
 
-export function decideReady({ pr, config, verdict }) {
+// revisionRounds: how many heads of this PR have a revision-needed verdict, this one included
+// (verdict.revisionRounds). A caller that passes none gets no cap.
+export function decideReady({ pr, config, verdict, revisionRounds = 0 }) {
   if (pr.isDraft) return { action: 'skip', reason: 'draft' };
   if (pr.isCrossRepository) return { action: 'skip', reason: 'fork' };
   if (!isPipelineBranch(pr.headRefName)) return { action: 'skip', reason: 'not a pipeline branch' };
@@ -60,6 +62,13 @@ export function decideReady({ pr, config, verdict }) {
   if (review === 'failure' || (review === 'success' && verdict?.verdict !== 'accepted')) {
     if (!verdict) return { action: 'needs-decision', reason: 'no verdict comment for this head SHA', findings: [], ...stale };
     if (verdict.verdict === 'human-decision-needed') return { action: 'needs-decision', reason: 'review: human decision needed', findings: verdict.findings.filter((f) => f.kind === 'judgment'), ...stale };
+    // The reviewer and the fix run have had their rounds: the findings that still block go to the owner.
+    // Only a head the review asked to revise is a capped round; a review job that failed after an
+    // accepted verdict keeps the fix it got before.
+    if (verdict.verdict === 'revision-needed' && revisionRounds > config.maxFixRounds) {
+      const cap = { rounds: revisionRounds, max: config.maxFixRounds };
+      return { action: 'needs-decision', reason: `review: fix round cap reached (maxFixRounds ${cap.max})`, cap, findings: verdict.findings.filter((f) => f.severity !== 'Minor'), ...stale };
+    }
     return { action: 'fix', reason: 'review', ...stale };
   }
   const failing = config.ciChecks.filter((name) => checkState(pr.statusCheckRollup, name) === 'failure');

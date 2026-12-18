@@ -102,12 +102,24 @@ export function isVerdictAuthor(c) {
   return PIPELINE_BOTS.has(c.author) || c.authorAssociation === 'OWNER';
 }
 
-// comments: normalised PR comments (github.fetchPrComments). Newest first by id, pipeline only, matching head.
+// comments: normalised PR comments (github.fetchPrComments). The newest valid verdict of each head,
+// oldest first by the id of that comment. Only a pipeline comment by a verdict author counts.
+export function verdictHistory(comments) {
+  const newest = new Map();
+  for (const c of comments) {
+    if (!(c.pipeline && isVerdictAuthor(c) && c.marker?.kind === 'verdict')) continue;
+    const parsed = parseVerdictBody(c.body);
+    if (parsed && !(newest.get(parsed.head)?.id > c.id)) newest.set(parsed.head, { id: c.id, parsed });
+  }
+  return [...newest.values()].sort((a, b) => a.id - b.id).map((entry) => entry.parsed);
+}
+
 export function latestVerdict(comments, head) {
-  const candidates = comments
-    .filter((c) => c.pipeline && isVerdictAuthor(c) && c.marker?.kind === 'verdict')
-    .map((c) => ({ id: c.id, parsed: parseVerdictBody(c.body) }))
-    .filter((c) => c.parsed && c.parsed.head === head)
-    .sort((a, b) => b.id - a.id);
-  return candidates[0]?.parsed ?? null;
+  return verdictHistory(comments).find((v) => v.head === head) ?? null;
+}
+
+// The review rounds of a pull request that asked for a fix: its heads whose newest verdict is
+// revision-needed, the current head included (2026-12-18-review-round-cap-amendment.md).
+export function revisionRounds(comments) {
+  return verdictHistory(comments).filter((v) => v.verdict === 'revision-needed').length;
 }

@@ -54,6 +54,8 @@ Before they can run, install the Claude GitHub App on the repository (`/install-
 - `revision-needed`: findings with file, line, problem and correction; a fix run works through them.
 - `human-decision-needed`: judgment findings that need the owner's reply before a fix run can act.
 
+`maxFixRounds` in `.claude/pipeline.json` bounds the loop between the reviewer and the fix run (default 3). Once the review has asked for a revision on more heads of a PR than that, `pipeline-ready` starts no fix run. It copies the Critical and Important findings to the issue and adds `needs-decision`, and the owner's reply there starts the next fix run. Fix mode keeps a second count with the same number, of fix runs of every kind (red CI and conflicts included), and whichever is reached first sends the PR to the owner. The reviewer reads its earlier verdicts on the same PR as data, so a finding that is still open comes back in the same words, and a defect that repeats is written as one finding that lists every place.
+
 Q10: the short `/ship` alias is unverified; use `/issue-pipeline:ship`.
 
 ## Runs in progress

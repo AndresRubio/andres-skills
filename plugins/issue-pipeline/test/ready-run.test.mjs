@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runReady } from '../skills/ship/scripts/lib/ready-run.mjs';
+import { runReady, blockedBody } from '../skills/ship/scripts/lib/ready-run.mjs';
 import { formatVerdictBody } from '../skills/ship/scripts/lib/verdict.mjs';
 import { validateConfig } from '../skills/ship/scripts/lib/config.mjs';
 import { normalizeComments, PR_CHECKS_FIELDS } from '../skills/ship/scripts/lib/github.mjs';
@@ -203,7 +203,7 @@ test('a stale ready label is removed when the head is no longer green', async ()
 
 const lockAt = (iso) => normalizeComments([{ id: 50, user: { login: 'claude[bot]' }, author_association: 'NONE', created_at: iso, body: `**[issue-pipeline]** lock · ${iso} · local` }]);
 const revision = verdictComment('revision-needed', [{ file: 'a', line: 1, severity: 'Important', kind: 'unambiguous', problem: 'p', impact: 'i', correction: 'c' }]);
-const reviewRed = () => basePr({ labels: ['ready'], statusCheckRollup: [run('test', 'SUCCESS'), run('pipeline-review', 'FAILURE')] });
+const reviewRed = (over = {}) => basePr({ labels: ['ready'], statusCheckRollup: [run('test', 'SUCCESS'), run('pipeline-review', 'FAILURE')], ...over });
 
 test('a fix, update or needs-decision waits with no writes at all while the linked issue has a fresh pipeline-working lock', async () => {
   const working = issue(['pipeline', 'pipeline-working'], lockAt('2026-10-07T09:30:00Z'));
@@ -385,4 +385,95 @@ test('without ISSUE_PIPELINE_CHECKS_TOKEN, or with it empty, the pull request re
     assert.equal(r.code, 0, r.stdout + r.stderr);
     assert.deepEqual(ghTokens(dir), ['pipeline-token', 'pipeline-token', 'pipeline-token']);
   }
+});
+
+// The review loop's cap (2026-12-18-review-round-cap-amendment.md). A round is a head whose newest
+// verdict is revision-needed; the last of these heads is the pull request's current one.
+const blocking = { file: 'src/list.ts', line: 12, severity: 'Important', kind: 'unambiguous', problem: 'off by one', impact: 'last item hidden', correction: 'use <= in the loop bound' };
+const nit = { ...blocking, line: 1, severity: 'Minor', problem: 'unused import', impact: 'none', correction: 'remove it' };
+const verdictAt = (id, head, verdict, findings) => normalizeComments([{
+  id, user: { login: 'github-actions[bot]' }, author_association: 'NONE', created_at: `2026-10-07T0${id}:00:00Z`,
+  body: formatVerdictBody({ verdict, head, findings, diffRisk: [], marker: `**[issue-pipeline]** verdict · 2026-10-07T0${id}:00:00Z · local` }),
+}])[0];
+const revisionRoundsOn = (n) => Array.from({ length: n }, (_, i) => verdictAt(i + 1, i === n - 1 ? HEAD : 'bcdef'[i].repeat(40), 'revision-needed', [blocking, nit]));
+const idle = () => issue(['pipeline']);
+const CAP_LINE = `Review verdict on PR #7: revision needed again at head \`${HEAD.slice(0, 7)}\`. The review has asked for a revision on 4 heads of this pull request and \`maxFixRounds\` is 3, so no fix run starts until you say so.`;
+const CAP_ASK = 'Reply here with what the fix run should do; a fix run on PR #7 then applies it. A finding left as it is comes up again in the next review, so to end the loop without a fix, merge or close the pull request yourself. Nothing is changed until you reply.';
+
+test('the third revision-needed head still gets a fix run; the fourth goes to the owner and never gets pipeline-fix', async () => {
+  const third = fakeDeps({ prs: [reviewRed()], comments: revisionRoundsOn(3), issue: idle() });
+  const t = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, third.deps);
+  assert.deepEqual([t.actions[0].action, t.actions[0].reason], ['fix', 'review']);
+  assert.deepEqual(third.calls, [['removeLabel', 'pr', 7, 'ready'], ['addLabel', 'pr', 7, 'pipeline-fix']]);
+
+  const bodies = [];
+  const fourth = fakeDeps({ prs: [reviewRed()], comments: revisionRoundsOn(4), issue: idle() });
+  const post = fourth.deps.comment;
+  fourth.deps.comment = (kind, n, body) => { bodies.push(body); post(kind, n, body); };
+  const f = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, fourth.deps);
+  assert.deepEqual(f.actions.map((a) => [a.pr, a.action, a.reason]), [[7, 'needs-decision', 'review: fix round cap reached (maxFixRounds 3)']]);
+  assert.deepEqual(fourth.calls, [
+    ['removeLabel', 'pr', 7, 'ready'],
+    ['comment', 'issue', 5, '**[issue-pipeline]** blocked · 2026-10-07T10:00:00Z · local'],
+    ['addLabel', 'issue', 5, 'needs-decision'],
+  ]);
+  assert.equal(bodies[0].split('\n')[2], CAP_LINE);
+  assert.match(bodies[0], /### 1\. src\/list\.ts:12 — off by one\n\*\*Impact:\*\* last item hidden\n\*\*Correction:\*\* use <= in the loop bound/);
+  assert.doesNotMatch(bodies[0], /unused import/, 'Minor findings stay on the pull request');
+});
+
+test('the cap\'s comment is posted once per head, and a lower maxFixRounds moves the cap', async () => {
+  const posted = asComment(9, `**[issue-pipeline]** blocked · 2026-10-07T10:00:00Z · local\n\n${CAP_LINE}`);
+  const again = fakeDeps({ prs: [reviewRed({ labels: [] })], comments: revisionRoundsOn(4), issue: issue(['pipeline', 'needs-decision'], posted) });
+  const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, again.deps);
+  assert.deepEqual([r.actions[0].action, again.calls], ['needs-decision', []]);
+  const strict = validateConfig({ tracker: { type: 'github' }, ciChecks: ['test'], mergeDeploys: false, maxFixRounds: 1 });
+  const second = fakeDeps({ prs: [reviewRed({ labels: [] })], comments: revisionRoundsOn(2), issue: idle() });
+  await runReady({ repo: REPO, config: strict, now: NOW, run: 'local' }, second.deps);
+  assert.deepEqual(second.calls.map((c) => c.slice(0, 3)), [['comment', 'issue', 5], ['addLabel', 'issue', 5]]);
+});
+
+test('a capped pull request with no linked issue gets the comment itself, and a fresh lock holds the cap back like any decision', async () => {
+  const unlinked = fakeDeps({ prs: [reviewRed({ labels: [], body: 'no link' })], comments: revisionRoundsOn(4) });
+  unlinked.deps.fetchIssue = () => { throw new Error('should not fetch'); };
+  await runReady({ repo: REPO, config, now: NOW, run: 'local' }, unlinked.deps);
+  assert.deepEqual(unlinked.calls, [['comment', 'pr', 7, '**[issue-pipeline]** blocked · 2026-10-07T10:00:00Z · local']]);
+  const working = fakeDeps({ prs: [reviewRed()], comments: revisionRoundsOn(4), issue: issue(['pipeline', 'pipeline-working'], lockAt('2026-10-07T09:30:00Z')) });
+  const w = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, working.deps);
+  assert.deepEqual([w.actions[0].action, working.calls], ['wait', []]);
+});
+
+test('heads that ended accepted or went to the owner are not rounds, so the cap is not reached by them', async () => {
+  const mixed = [
+    verdictAt(1, 'b'.repeat(40), 'revision-needed', [blocking]),
+    verdictAt(2, 'c'.repeat(40), 'accepted', []),
+    verdictAt(3, 'd'.repeat(40), 'human-decision-needed', [judgmentFinding]),
+    verdictAt(4, 'e'.repeat(40), 'revision-needed', [blocking]),
+    verdictAt(5, HEAD, 'revision-needed', [blocking]),
+  ];
+  const { deps, calls } = fakeDeps({ prs: [reviewRed({ labels: [] })], comments: mixed, issue: idle() });
+  const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
+  assert.deepEqual([r.actions[0].action, calls], ['fix', [['addLabel', 'pr', 7, 'pipeline-fix']]]);
+});
+
+test('blockedBody keeps its text for a human decision and says what happened when the cap is reached', () => {
+  const marker = '**[issue-pipeline]** blocked · 2026-10-07T10:00:00Z · local';
+  const pr = basePr();
+  const judged = blockedBody({ pr, findings: [{ ...judgmentFinding, options: ['hide', 'delete'], recommendation: 'hide' }], reason: 'review: human decision needed', marker });
+  assert.equal(judged, [
+    marker, '',
+    `Review verdict on PR #7: human decision needed at head \`${HEAD.slice(0, 7)}\`.`, '',
+    '### 1. src/list.ts:40 — archive deletes', '**Impact:** data loss', '**Correction:** decide', '**Options:** hide, delete', '**Recommendation:** hide', '',
+    'Reply here with your decision; a fix run on PR #7 then applies it. Nothing is changed until you do.',
+  ].join('\n'));
+  assert.match(blockedBody({ pr, findings: [], reason: 'no verdict comment for this head SHA', marker }), /\n\nReason: no verdict comment for this head SHA\.\n\n/);
+  const capped = blockedBody({ pr, findings: [blocking], reason: 'review: fix round cap reached (maxFixRounds 3)', cap: { rounds: 4, max: 3 }, marker });
+  assert.equal(capped, [
+    marker, '',
+    CAP_LINE, '',
+    '### 1. src/list.ts:12 — off by one', '**Impact:** last item hidden', '**Correction:** use <= in the loop bound', '',
+    CAP_ASK,
+  ].join('\n'));
+  // After a reply has started more runs, the comment gives the number of rounds there have been.
+  assert.match(blockedBody({ pr, findings: [blocking], reason: 'x', cap: { rounds: 6, max: 3 }, marker }), /on 6 heads of this pull request and `maxFixRounds` is 3,/);
 });

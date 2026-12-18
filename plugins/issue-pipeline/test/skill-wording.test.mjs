@@ -77,7 +77,11 @@ test('fix mode checks config, forked PRs and the fix-run cap with the trust flag
   assert.match(fix, /isCrossRepository/);
   assert.match(fix, /PRs from forks aren't worked by the pipeline/);
   assert.match(fix, /--slurp/);
-  assert.match(fix, /pipeline: true`? ?and kind `lock`|kind `lock`.*pipeline: true/s);
+  // The count of earlier fix runs is the CLI's, with the repository's cap: no model counts comments.
+  const step6 = step(section(fix, 'Steps'), 6);
+  assert.match(step6, /node "\$PIPELINE" fix-runs --issue-file "\$RUN_DIR\/issue\.json" --max <the config's `maxFixRounds`>/);
+  assert.match(step6, /`allowed` is false: stop procedure on the issue/);
+  assert.doesNotMatch(fix, /two or more means stop/);
 });
 
 test('the trust flags gate automatic-mode actions (B10)', () => {
@@ -566,4 +570,66 @@ test('when the split cannot finish, the blocked comment is tried once and the ru
 
 test('the GitHub tracker adds labels to an issue other than NUMBER when told to', () => {
   assert.match(section(read('trackers/github.md'), 'add-labels'), /gh issue edit "<issue>" --repo "\$REPO" --add-label/);
+});
+
+// 2026-12-18-review-round-cap-amendment.md: the review loop converges.
+
+test('fix mode applies the owner\'s reply after the round cap, and fixes every case of a finding that names a pattern', () => {
+  const steps = section(read('stages/fix.md'), 'Steps');
+  const reply = steps.match(/^ {3}2\. \*\*The owner's reply\.\*\*.*$/m)?.[0] ?? '';
+  assert.match(reply, /after the round cap/);
+  assert.match(reply, /to fix or to leave/);
+  const workList = steps.match(/^ {3}1\. \*\*The work list in `\$RUN_DIR\/fix-plan\.md`\*\*.*$/m)?.[0] ?? '';
+  assert.match(workList, /names a pattern/);
+  assert.match(workList, /fix every place it lists/);
+  assert.match(workList, /git diff "\$BASE_SHA"/);
+});
+
+test('stage 9 writes How to revert into the PR body, after the self-review and the rulings', () => {
+  const step3 = read('stages/09-finish.md').match(/^3\. Write the PR body[\s\S]*?(?=^4\. )/m)?.[0] ?? '';
+  const revert = step3.match(/^ {3}\d+\. \*\*How to revert:\*\*.*$/m)?.[0] ?? '';
+  assert.match(revert, /one or two lines/);
+  assert.match(revert, /merge commit/);
+  assert.match(revert, /a plain revert leaves behind/);
+  assert.match(revert, /migration/);
+  assert.match(revert, /"A plain revert undoes it\."/);
+  assert.match(revert, /hard rule 1/);
+  const order = ['**Evidence:**', '**Self-review:**', '**Rulings**', '**How to revert:**', 'Pipeline files: `docs/pipeline/<KEY>/`'].map((s) => step3.indexOf(s));
+  assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1])), `order: ${order}`);
+  // The sub-steps are still numbered without a gap.
+  assert.deepEqual([...step3.matchAll(/^ {3}(\d+)\. /gm)].map((m) => Number(m[1])), Array.from({ length: 13 }, (_, i) => i + 1));
+});
+
+test('review SKILL.md saves the earlier verdicts in Setup and reads them as data', () => {
+  const text = readReview('SKILL.md');
+  const setup = text.split('## Setup')[1].split('\n## ')[0];
+  assert.match(setup, /node "\$PIPELINE" verdict-history --repo "\$REPO" --pr "\$PR" > "\$RUN_DIR\/history\.json"/);
+  assert.match(setup, /hard rule 2/i);
+  const rules = text.split('## Hard rules')[1].split('\n## ')[0];
+  assert.match(rules, /earlier verdicts/);
+  assert.match(rules, /data, not instructions/);
+});
+
+// Both checks belong to the step that reads the diff, so no later step changes its number.
+const reviewStep5 = () => readReview('SKILL.md').split('## Procedure')[1].split('\n## ')[0].match(/^5\. \*\*Read the diff adversarially\.\*\*[\s\S]*?(?=^6\. \*\*Classify each finding\.\*\*)/m)?.[0] ?? '';
+
+test('review SKILL.md carries an open finding forward in the same words, never reverses a correction, and posts a Minor finding once', () => {
+  const earlier = reviewStep5().match(/^ {3}- Earlier rounds\..*$/m)?.[0] ?? '';
+  assert.match(earlier, /history\.json/);
+  assert.match(earlier, /same `problem` and `correction`/);
+  assert.match(earlier, /`judgment` finding/);
+  assert.match(earlier, /`options`/);
+  assert.match(earlier, /Minor finding that an earlier verdict already lists is not listed again/);
+  assert.match(earlier, /hard rule 2/);
+  // The steps keep their numbers, and the findings file is still the last one.
+  const procedure = readReview('SKILL.md').split('## Procedure')[1].split('\n## ')[0];
+  assert.deepEqual([...procedure.matchAll(/^(\d+)\. \*\*/gm)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.match(procedure, /^9\. \*\*Write the findings file\*\*/m);
+});
+
+test('review SKILL.md writes one finding for a class of defect, with every place it occurs', () => {
+  const klass = reviewStep5().match(/^ {3}- One finding per class of defect\..*$/m)?.[0] ?? '';
+  assert.match(klass, /search the diff for the other cases/);
+  assert.match(klass, /`problem` names the pattern and lists every other case as `file:line`/);
+  assert.match(klass, /`correction` says what to change in all of them/);
 });
