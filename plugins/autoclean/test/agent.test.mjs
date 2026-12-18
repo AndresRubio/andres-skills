@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ROLES, REVIEWERS, REVIEW_RESERVE_USD, renderPrompt, callAgent } from '../skills/autoclean/scripts/lib/agent.mjs';
+import { ROLES, REVIEWERS, REVIEW_RESERVE_USD, DENIED, renderPrompt, callAgent } from '../skills/autoclean/scripts/lib/agent.mjs';
 import { fakeClaude } from './helpers/fake-claude.mjs';
 import { calls } from './helpers/fake-bin.mjs';
 
@@ -72,6 +72,43 @@ test('callAgent returns the structured output and cost, with the required flags'
   assert.ok(call.argv.includes('--no-session-persistence'));
   assert.ok(call.argv.includes('Bash(git commit:*)'));
   assert.ok(call.argv.includes('WebSearch'));
+  const denied = call.argv.slice(call.argv.indexOf('--disallowedTools') + 1);
+  assert.deepEqual(denied, DENIED);
+});
+
+test('the deny list keeps agents off every git command that writes refs, config, the index or remotes', () => {
+  const git = [
+    'commit', 'push', 'reset', 'checkout', 'switch', 'stash', 'rebase', 'add', 'branch', 'tag', 'update-ref', 'symbolic-ref',
+    'config', 'worktree', 'remote', 'fetch', 'pull', 'merge', 'cherry-pick', 'revert', 'restore', 'clean', 'am', 'apply', 'gc',
+    'prune', 'filter-branch', 'replace', 'notes',
+  ];
+  for (const cmd of git) assert.ok(DENIED.includes(`Bash(git ${cmd}:*)`), cmd);
+  for (const other of ['Bash(gh:*)', 'WebFetch', 'WebSearch']) assert.ok(DENIED.includes(other), other);
+  assert.equal(DENIED.length, git.length + 3);
+});
+
+test('a call that times out kills claude and everything it started, and counts at the role\'s cap', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hang-'));
+  const pidFile = path.join(dir, 'grandchild.pid');
+  fs.writeFileSync(path.join(dir, 'claude'), `#!/bin/sh\nsleep 30 &\necho $! > ${JSON.stringify(pidFile)}\nsleep 30\n`, { mode: 0o755 });
+  process.env.PATH = `${dir}${path.delimiter}${realPath}`;
+  const started = Date.now();
+  const r = await callAgent('cleaner', cleanerVars, { cwd, timeoutMs: 3000 });
+  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
+  assert.equal(r.ok, false);
+  assert.match(r.error, /timed out/);
+  assert.equal(r.costUsd, ROLES.cleaner.budgetUsd);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  let alive = true;
+  for (let i = 0; i < 50 && alive; i++) {
+    try {
+      process.kill(pid, 0);
+      await new Promise((res) => setTimeout(res, 20));
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false, 'the grandchild is still running');
 });
 
 test('a budget error is a failed call whose cost still counts', async () => {

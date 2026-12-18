@@ -30,3 +30,20 @@ test('writeSummary lists each repo, the error reason and the total', () => {
   }
   assert.doesNotMatch(text, /[–—]/);
 });
+
+test('writeSummary explains skipped-open-branch with the branch and reason', () => {
+  const file = writeSummary('2026-12-18', [
+    { repo: 'local', status: 'skipped-open-branch', branch: 'autoclean/2026-12-11', reason: 'the branch autoclean/2026-12-11 is not merged into main yet', kept: [], recorded: [], spentUsd: 0 },
+  ]);
+  const text = fs.readFileSync(file, 'utf8');
+  assert.match(text, /Status: skipped-open-branch\nAn autoclean branch from an earlier run is not merged yet/);
+  assert.match(text, /Branch: autoclean\/2026-12-11/);
+  assert.match(text, /Reason: the branch autoclean\/2026-12-11 is not merged into main yet/);
+  assert.doesNotMatch(text, /[–—]/);
+});
+
+test('writeSummary names the repo still running, when asked to', () => {
+  const text = fs.readFileSync(writeSummary('2026-12-18', [], { running: 'beta' }), 'utf8');
+  assert.match(text, /Still running: beta\./);
+  assert.doesNotMatch(fs.readFileSync(writeSummary('2026-12-18', []), 'utf8'), /Still running/);
+});

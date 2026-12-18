@@ -1,7 +1,10 @@
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { autocleanHome } from './state.mjs';
+import { runSync, minutes } from './proc.mjs';
+
+// Every git call gets this long. It covers the repo's own hooks on commit and push. Tests lower it.
+export const gitLimits = { timeoutMs: 10 * 60_000 };
 
 export class GitError extends Error {
   constructor(command, stderr, status) {
@@ -13,15 +16,16 @@ export class GitError extends Error {
   }
 }
 
-// Runs git and returns the raw result, without throwing on a non-zero exit.
+// Runs git and returns the raw result, without throwing on a non-zero exit. A git that can't
+// start or runs past the time limit throws.
 function run(cwd, args, { input } = {}) {
-  const res = spawnSync('git', args, {
+  const res = runSync('git', args, {
     cwd,
     input,
-    encoding: 'utf8',
-    maxBuffer: 256 * 1024 * 1024,
+    timeoutMs: gitLimits.timeoutMs,
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   });
+  if (res.timedOut) throw new GitError(`git ${args.join(' ')}`, `timed out after ${minutes(gitLimits.timeoutMs)}`, null);
   if (res.error) throw new GitError(`git ${args.join(' ')}`, res.error.message, null);
   return res;
 }
@@ -129,8 +133,46 @@ export function stagedFiles(dir) {
 
 export function unstagedPaths(dir) {
   const changed = splitZ(runChecked(dir, ['diff', '--name-only', '--no-renames', '-z']));
-  const untracked = splitZ(runChecked(dir, ['ls-files', '--others', '--exclude-standard', '-z']));
-  return [...new Set([...changed, ...untracked])].sort();
+  return [...new Set([...changed, ...untrackedFiles(dir)])].sort();
+}
+
+// Untracked files that .gitignore does not cover, one path per file.
+export function untrackedFiles(dir) {
+  return splitZ(runChecked(dir, ['ls-files', '--others', '--exclude-standard', '-z']));
+}
+
+// Untracked paths that .gitignore covers. A directory holding only such paths is listed once,
+// ending in "/", unless `within` is given: then every file under that directory is listed.
+export function ignoredPaths(dir, within = null) {
+  const args = ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'];
+  return splitZ(runChecked(dir, within === null ? [...args, '--directory'] : [...args, '--', within]));
+}
+
+// The index as a tree object, so it can be put back with readTree.
+export function writeTree(dir) {
+  return git(dir, 'write-tree');
+}
+
+// Makes the index match the tree. The working tree is left alone.
+export function readTree(dir, tree) {
+  git(dir, 'read-tree', tree);
+}
+
+// `git status` lines for tracked changes and untracked files, without taking the index lock.
+export function statusLines(dir) {
+  return runChecked(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-uall', '-z']);
+}
+
+// The full ref name of the branch checked out in dir, or null when HEAD is detached.
+export function currentBranchRef(dir) {
+  const res = run(dir, ['symbolic-ref', '--quiet', 'HEAD']);
+  return res.status === 0 ? res.stdout.trim() : null;
+}
+
+// Local autoclean/* branches with commits that baseRef does not have, in name order.
+export function unmergedAutocleanBranches(repoDir, baseRef) {
+  const out = git(repoDir, 'for-each-ref', '--format=%(refname:short)', '--no-merged', baseRef, 'refs/heads/autoclean/');
+  return out.split('\n').filter(Boolean).sort();
 }
 
 function removeEmptyParents(root, file) {

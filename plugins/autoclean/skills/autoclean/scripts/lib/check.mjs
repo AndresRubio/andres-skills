@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { killGroup } from './proc.mjs';
 
 const KEEP_LINES = 200;
 const READ_LIMIT_BYTES = 1024 * 1024;
@@ -37,13 +38,7 @@ export function runCommand(dir, command, { timeoutMs = 20 * 60_000 } = {}) {
       killSignal: 'SIGKILL',
     });
     const timedOut = res.error?.code === 'ETIMEDOUT';
-    if (timedOut && res.pid) {
-      try {
-        process.kill(-res.pid, 'SIGKILL');
-      } catch {
-        // The group is already gone.
-      }
-    }
+    if (timedOut && res.pid) killGroup(res.pid);
     let output = tail(logFile);
     if (res.error && !timedOut) output = `${output}\n${res.error.message}`.trim();
     const code = res.status;

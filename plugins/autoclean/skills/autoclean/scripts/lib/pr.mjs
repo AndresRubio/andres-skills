@@ -1,9 +1,12 @@
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { KIND_ORDER } from './candidates.mjs';
 import { git } from './git.mjs';
+import { runSync, minutes } from './proc.mjs';
+
+// Each gh call gets this long. Tests lower it.
+export const ghLimits = { timeoutMs: 2 * 60_000 };
 
 const PLURALS = { property: 'properties', class: 'classes' };
 const KEYS_COMMENT = /<!-- autoclean-candidates: (.*?) -->/s;
@@ -87,8 +90,9 @@ export function parseCandidateKeys(body) {
 }
 
 function gh(repoDir, args) {
-  const res = spawnSync('gh', args, { cwd: repoDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const res = runSync('gh', args, { cwd: repoDir, timeoutMs: ghLimits.timeoutMs });
   const command = `gh ${args.join(' ')}`;
+  if (res.timedOut) throw new Error(`${command} timed out after ${minutes(ghLimits.timeoutMs)}`);
   if (res.error) throw new Error(`${command} failed: ${res.error.message}`);
   if (res.status !== 0) throw new Error(`${command} failed (exit ${res.status}): ${(res.stderr || res.stdout).trim()}`);
   return res.stdout;
@@ -110,9 +114,12 @@ export function closedUnmergedAutocleanPrs(repoDir) {
     .map(({ number, body }) => ({ number, body }));
 }
 
-export function deliver({ repoDir, wtPath, remote, baseBranch, branch, title, body }) {
+// Pushes the commit `sha` as the branch, by sha rather than by name, so the pull request holds
+// exactly the commits the run checked, then opens the pull request.
+export function deliver({ repoDir, wtPath, remote, baseBranch, branch, sha, title, body }) {
   if (!remote) return { kind: 'branch', branch };
-  git(wtPath, 'push', '-u', 'origin', branch);
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha ?? '')) throw new Error(`deliver needs the full sha to push, got ${JSON.stringify(sha)}`);
+  git(wtPath, 'push', '-u', 'origin', `${sha}:refs/heads/${branch}`);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'autoclean-pr-'));
   const bodyFile = path.join(tmp, 'body.md');
   try {

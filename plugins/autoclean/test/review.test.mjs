@@ -101,7 +101,7 @@ test('a commit a reviewer leaves out fails with no verdict', async () => {
   withFake(script);
   const review = await reviewCommits({ dir, commits, budget: { spent: 0, limit: 100 } });
   assert.equal(review.ok, true);
-  assert.deepEqual(review.failed, [{ sha: commits[2].sha, reviewer: 'no-leftovers', reason: 'no verdict' }]);
+  assert.deepEqual(review.failed, [{ sha: commits[2].sha, reviewer: 'no-leftovers', reason: 'no verdict', noVerdict: true }]);
 });
 
 test('a reviewer call that errors makes ok false and its cost still counts', async () => {

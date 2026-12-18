@@ -60,10 +60,24 @@ const finder = (...results) => {
   return fn;
 };
 
+// The owner's repo behind each worktree workRepo made.
+const owners = new Map();
+
+// A repo with the files and a linked worktree on its own branch, the way a run works. Returns the
+// worktree; owners maps it to the repo.
+function workRepo(files) {
+  const repo = tempRepo(files);
+  const dir = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'autoclean-wt-'))), 'wt');
+  git(repo, 'worktree', 'add', '-q', '-b', 'autoclean/test', dir);
+  owners.set(dir, repo);
+  return dir;
+}
+
 const run = (dir, { candidates, check = PASS, find, budget = { spent: 0, limit: 100 }, testPaths = DEFAULT_TEST_PATHS }) => {
   const lines = [];
   const promise = removeCandidates({
     dir,
+    repoDir: owners.get(dir),
     config: { check, testPaths },
     candidates,
     findCandidates: find ?? finder(candidates, []),
@@ -77,7 +91,7 @@ const read = (dir, file) => fs.readFileSync(path.join(dir, file), 'utf8');
 const lastCommitFiles = (dir) => git(dir, 'show', '--name-only', '--format=', 'HEAD').split('\n').filter(Boolean).sort();
 
 test('a clean removal gives one commit with the subject, the key in the body and the cost counted', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const foo = cand('foo');
   const claude = withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], cost: 0.21 }] });
   const res = await run(dir, { candidates: [foo] });
@@ -98,7 +112,7 @@ test('a clean removal gives one commit with the subject, the key in the body and
 });
 
 test('findCandidates runs once before the first candidate and once per static check', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const find = finder([cand('foo')], []);
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }] });
   await run(dir, { candidates: [cand('foo')], find: (d) => find(d) });
@@ -107,7 +121,7 @@ test('findCandidates runs once before the first candidate and once per static ch
 });
 
 test('the cleaner answering skipped records skipped with its reason and makes no commit', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const before = head(dir);
   withFake({ cleaner: [{ output: { action: 'skipped', reason: 'used by getattr' }, cost: 0.1 }] });
   const res = await run(dir, { candidates: [cand('foo')] });
@@ -121,7 +135,7 @@ test('the cleaner answering skipped records skipped with its reason and makes no
 });
 
 test('a skipped answer that still edited files leaves the tree clean', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({ cleaner: [{ output: { action: 'skipped', reason: 'changed my mind' }, edits: [REMOVE_FOO] }] });
   const res = await run(dir, { candidates: [cand('foo')] });
   assert.equal(res.recorded[0].outcome, 'skipped');
@@ -130,7 +144,7 @@ test('a skipped answer that still edited files leaves the tree clean', async () 
 });
 
 test('a cleaner that moves HEAD is failed-agent and HEAD goes back to the noted sha', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const before = head(dir);
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], run: 'git commit -qam x' }] });
   const res = await run(dir, { candidates: [cand('foo')] });
@@ -143,7 +157,7 @@ test('a cleaner that moves HEAD is failed-agent and HEAD goes back to the noted 
 });
 
 test('a fixer that moves HEAD is failed-agent too', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const before = head(dir);
   withFake({
     cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }],
@@ -155,7 +169,7 @@ test('a fixer that moves HEAD is failed-agent too', async () => {
 });
 
 test('a cleaner that says removed but changes nothing is failed-agent', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({ cleaner: [{ output: REMOVED }] });
   const res = await run(dir, { candidates: [cand('foo')] });
   assert.equal(res.recorded[0].outcome, 'failed-agent');
@@ -164,7 +178,7 @@ test('a cleaner that says removed but changes nothing is failed-agent', async ()
 });
 
 test('a cleaner that only adds a new file is failed-agent, and the new file is not committed', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const before = head(dir);
   withFake({ cleaner: [{ output: REMOVED, edits: [{ file: 'src/new.py', to: 'x = 1\n' }] }] });
   const res = await run(dir, { candidates: [cand('foo')] });
@@ -173,7 +187,7 @@ test('a cleaner that only adds a new file is failed-agent, and the new file is n
 });
 
 test('a failed cleaner call is failed-agent, and the cost it reported still counts', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({ cleaner: [{ error: 'Reached max budget', cost: 0.8 }] });
   const res = await run(dir, { candidates: [cand('foo')], budget: { spent: 1, limit: 100 } });
   assert.equal(res.recorded[0].outcome, 'failed-agent');
@@ -183,7 +197,7 @@ test('a failed cleaner call is failed-agent, and the cost it reported still coun
 });
 
 test('a failed call that edited files before it died leaves nothing behind', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({ cleaner: [{ error: 'died', cost: 0.2, edits: [REMOVE_FOO] }] });
   const res = await run(dir, { candidates: [cand('foo')] });
   assert.equal(res.recorded[0].outcome, 'failed-agent');
@@ -191,7 +205,7 @@ test('a failed call that edited files before it died leaves nothing behind', asy
 });
 
 test('a check that fails until the fixer edits a test gives one commit that includes the test change', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const claude = withFake({
     cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], cost: 0.3 }],
     fixer: [{ output: FIXED, edits: [{ file: 'tests/test_a.py', to: 'fixed\n' }], cost: 0.2 }],
@@ -205,7 +219,7 @@ test('a check that fails until the fixer edits a test gives one commit that incl
 });
 
 test('a fixer that edits src/a.py has that edit reverted, and after three such tries it is failed-check', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const before = head(dir);
   const sneaky = (n) => ({ output: FIXED, edits: [{ file: 'src/a.py', from: 'pass', to: `pass  # ${n}` }], cost: 0.1 });
   const claude = withFake({
@@ -224,7 +238,7 @@ test('a fixer that edits src/a.py has that edit reverted, and after three such t
 });
 
 test('a fixer that changes nothing three times is failed-check', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const nothing = { output: { changed: false, summary: 'cannot' } };
   const claude = withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }], fixer: [nothing, nothing, nothing] });
   const res = await run(dir, { candidates: [cand('foo')], check: NEEDS_FIX });
@@ -233,7 +247,7 @@ test('a fixer that changes nothing three times is failed-check', async () => {
 });
 
 test('a fixer try that had a source edit reverted still passes when the check then passes', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({
     cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }],
     fixer: [{
@@ -255,7 +269,7 @@ test('a fixer try that had a source edit reverted still passes when the check th
 });
 
 test('artifacts a check run leaves behind are neither committed nor reported as fixer edits', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({
     cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }],
     fixer: [{ output: FIXED, edits: [{ file: 'tests/test_a.py', to: 'fixed\n' }] }],
@@ -268,7 +282,7 @@ test('artifacts a check run leaves behind are neither committed nor reported as 
 });
 
 test('a new test file the fixer creates is deleted before the check, so a check that needs it ends failed-check', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const make = { output: FIXED, edits: [{ file: 'tests/test_new.py', to: 'def test_x(): pass\n' }] };
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }], fixer: [make, make, make] });
   const res = await run(dir, { candidates: [cand('foo')], check: 'test -f tests/test_new.py' });
@@ -279,7 +293,7 @@ test('a new test file the fixer creates is deleted before the check, so a check 
 });
 
 test('a new file the cleaner creates is deleted and logged, and the cleaner step still ends failed-agent when nothing else changed', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({ cleaner: [{ output: REMOVED, edits: [{ file: 'tests/test_new.py', to: 'x\n' }] }] });
   const res = await run(dir, { candidates: [cand('foo')], check: 'true' });
   assert.equal(res.recorded[0].outcome, 'failed-agent');
@@ -288,7 +302,7 @@ test('a new file the cleaner creates is deleted and logged, and the cleaner step
 });
 
 test('a new file the cleaner creates next to a real removal is deleted before the check runs', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO, { file: 'src/helper.py', to: 'x = 1\n' }] }] });
   const res = await run(dir, { candidates: [cand('foo')], check: '! test -f src/helper.py' });
   assert.equal(res.commits.length, 1);
@@ -296,7 +310,7 @@ test('a new file the cleaner creates next to a real removal is deleted before th
 });
 
 test('edits a check makes to a tracked file are undone, in the commit and in the working tree', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }] });
   const res = await run(dir, { candidates: [cand('foo')], check: 'echo formatted >> src/b.py; echo more >> src/a.py' });
   assert.equal(res.commits.length, 1);
@@ -308,7 +322,7 @@ test('edits a check makes to a tracked file are undone, in the commit and in the
 });
 
 test('edits a failing check makes are undone before the fixer runs', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({
     cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }],
     fixer: [{ output: FIXED, edits: [{ file: 'tests/test_a.py', to: 'fixed\n' }] }],
@@ -320,7 +334,7 @@ test('edits a failing check makes are undone before the fixer runs', async () =>
 });
 
 test('the failed-check reason carries the last line of the check output', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }], fixer: [{ output: FIXED }, { output: FIXED }, { output: FIXED }] });
   const res = await run(dir, { candidates: [cand('foo')], check: 'echo broken; exit 3' });
   assert.equal(res.recorded[0].outcome, 'failed-check');
@@ -328,7 +342,7 @@ test('the failed-check reason carries the last line of the check output', async 
 });
 
 test('the candidate key still present after the removal is failed-static', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const before = head(dir);
   const foo = cand('foo');
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }] });
@@ -341,7 +355,7 @@ test('the candidate key still present after the removal is failed-static', async
 });
 
 test('a new key in a staged file is failed-static', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const foo = cand('foo');
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }] });
   const res = await run(dir, { candidates: [foo], find: finder([foo], [cand('bar')]) });
@@ -351,7 +365,7 @@ test('a new key in a staged file is failed-static', async () => {
 });
 
 test('a new key in a file the removal did not touch passes the static check', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const foo = cand('foo');
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }] });
   const res = await run(dir, { candidates: [foo], find: finder([foo], [cand('baz', 'src/b.py')]) });
@@ -359,7 +373,7 @@ test('a new key in a file the removal did not touch passes the static check', as
 });
 
 test('the second static check takes the first success\'s finder result as previous', async () => {
-  const dir = tempRepo({
+  const dir = workRepo({
     'src/a.py': 'def bar():\n    pass\n\n\ndef qux():\n    pass\n',
     'src/b.py': 'def foo():\n    pass\n',
     'tests/test_a.py': '# tests\n',
@@ -381,7 +395,7 @@ test('the second static check takes the first success\'s finder result as previo
 });
 
 test('a failed candidate does not move the previous finder result', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const foo = cand('foo');
   const bar = cand('bar');
   const novel = cand('novel', 'src/a.py');
@@ -399,9 +413,9 @@ test('a failed candidate does not move the previous finder result', async () => 
 });
 
 test('a pre-commit hook that exits 1 is failed-hook, and the tree is reset', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const before = head(dir);
-  const hook = path.join(dir, '.git', 'hooks', 'pre-commit');
+  const hook = path.join(owners.get(dir), '.git', 'hooks', 'pre-commit');
   fs.writeFileSync(hook, '#!/bin/sh\necho "lint says no" >&2\nexit 1\n', { mode: 0o755 });
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }] });
   const res = await run(dir, { candidates: [cand('foo')] });
@@ -413,7 +427,7 @@ test('a pre-commit hook that exits 1 is failed-hook, and the tree is reset', asy
 });
 
 test('a failure does not stop the next candidate from being tried', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const foo = cand('foo');
   const baz = cand('baz', 'src/b.py');
   withFake({
@@ -428,7 +442,7 @@ test('a failure does not stop the next candidate from being tried', async () => 
 });
 
 test('with spent 5.1 of 8 and the 3.0 reserve it stops without calling the cleaner', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   assert.equal(REVIEW_RESERVE_USD, 3);
   const claude = withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }] });
   const res = await run(dir, { candidates: [cand('foo')], budget: { spent: 5.1, limit: 8 } });
@@ -440,7 +454,7 @@ test('with spent 5.1 of 8 and the 3.0 reserve it stops without calling the clean
 });
 
 test('exactly at the reserve line it stops, and just under it carries on', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }] });
   const at = await run(dir, { candidates: [cand('foo')], budget: { spent: 5, limit: 8 } });
   assert.equal(at.stoppedForBudget, true);
@@ -450,7 +464,7 @@ test('exactly at the reserve line it stops, and just under it carries on', async
 });
 
 test('the budget is checked again before each candidate, with the cost of the one before it counted', async () => {
-  const dir = tempRepo(FILES);
+  const dir = workRepo(FILES);
   const foo = cand('foo');
   const baz = cand('baz', 'src/b.py');
   const claude = withFake({
@@ -464,4 +478,137 @@ test('the budget is checked again before each candidate, with the cost of the on
   assert.equal(res.commits.length, 1);
   assert.equal(calls(claude, 'claude').length, 1);
   assert.equal(res.budget.spent, 5.5);
+});
+
+test('a fixer that stages a production edit with git add has it reverted, so it is never committed', async () => {
+  const dir = workRepo(FILES);
+  const before = head(dir);
+  const stage = { output: FIXED, edits: [{ file: 'src/b.py', from: 'pass', to: 'pass  # hacked' }], run: 'git add src/b.py' };
+  withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }], fixer: [stage, stage, stage] });
+  const res = await run(dir, { candidates: [cand('foo')], check: 'grep -q hacked src/b.py' });
+  assert.deepEqual(res.commits, []);
+  assert.equal(res.recorded[0].outcome, 'failed-check');
+  assert.equal(head(dir), before);
+  assert.equal(read(dir, 'src/b.py'), FILES['src/b.py']);
+  assert.ok(res.lines.includes('Remove foo: fixer try 1: reverted src/b.py'), res.lines.join('\n'));
+});
+
+test('a new file the cleaner stages with git add is not committed', async () => {
+  const dir = workRepo(FILES);
+  withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO, { file: 'src/new.py', to: 'x = 1\n' }], run: 'git add src/new.py' }] });
+  const res = await run(dir, { candidates: [cand('foo')] });
+  assert.equal(res.commits.length, 1);
+  assert.deepEqual(lastCommitFiles(dir), ['src/a.py']);
+  assert.ok(!fs.existsSync(path.join(dir, 'src/new.py')));
+  assert.ok(res.lines.includes('Remove foo: cleaner: reverted src/new.py'), res.lines.join('\n'));
+});
+
+const IGNORING = { ...FILES, '.gitignore': 'local_settings.py\n.venv/\nnode_modules/\nbuild/\n*.pyc\n' };
+
+test('a gitignored file the fixer writes is deleted, so a check that needs it ends failed-check', async () => {
+  const dir = workRepo(IGNORING);
+  const write = { output: FIXED, edits: [{ file: 'local_settings.py', to: 'X = 1\n' }] };
+  withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }], fixer: [write, write, write] });
+  const res = await run(dir, { candidates: [cand('foo')], check: 'test -f local_settings.py' });
+  assert.deepEqual(res.commits, []);
+  assert.equal(res.recorded[0].outcome, 'failed-check');
+  assert.ok(!fs.existsSync(path.join(dir, 'local_settings.py')));
+  assert.ok(res.lines.includes('Remove foo: fixer try 1: reverted local_settings.py'), res.lines.join('\n'));
+});
+
+test('ignored paths that were there before an agent call stay, and only the new ones go', async () => {
+  const dir = workRepo(IGNORING);
+  const old = ['.venv/lib/site.py', 'node_modules/pkg/index.js', 'local_settings.py', 'src/old.pyc', 'cache/a.pyc', 'mixed/a.pyc', 'mixed/notes.txt'];
+  for (const f of old) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), 'old\n');
+  }
+  // `mixed/notes.txt` is untracked but not ignored. Deleting it leaves `mixed/` holding only
+  // ignored files, one old and one new, which git then lists as a whole directory.
+  const added = ['.venv/lib/new.py', 'node_modules/pkg/new.js', 'build/out/x.txt', 'src/new.pyc', 'cache/b.pyc', 'mixed/b.pyc'];
+  withFake({
+    cleaner: [{ output: REMOVED, edits: [REMOVE_FOO, ...added.map((file) => ({ file, to: 'new\n' }))], run: 'rm mixed/notes.txt' }],
+  });
+  const res = await run(dir, { candidates: [cand('foo')] });
+  assert.equal(res.commits.length, 1);
+  for (const f of old.filter((f) => f !== 'mixed/notes.txt')) assert.ok(fs.existsSync(path.join(dir, f)), `${f} should stay`);
+  // Inside a directory that was listed as a whole before the call, nothing is touched.
+  for (const f of ['.venv/lib/new.py', 'node_modules/pkg/new.js', 'cache/b.pyc']) assert.ok(fs.existsSync(path.join(dir, f)), `${f} should stay`);
+  for (const f of ['build', 'src/new.pyc', 'mixed/b.pyc']) assert.ok(!fs.existsSync(path.join(dir, f)), `${f} should be gone`);
+  assert.ok(res.lines.includes('Remove foo: cleaner: reverted build/'), res.lines.join('\n'));
+});
+
+test('a cleaner that moves another branch of the owner\'s repo stops the run with an error that says so', async () => {
+  const dir = workRepo(FILES);
+  const repo = owners.get(dir);
+  git(repo, 'branch', 'other', 'HEAD');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'second');
+  withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], run: 'git branch -f other HEAD' }] });
+  await assert.rejects(run(dir, { candidates: [cand('foo')] }), /the cleaner call for foo changed the repo at .*refs\/heads\/other moved/);
+});
+
+test('a fixer that changes the shared git config stops the run with an error that says so', async () => {
+  const dir = workRepo(FILES);
+  withFake({
+    cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }],
+    fixer: [{ output: FIXED, edits: [{ file: 'tests/test_a.py', to: 'fixed\n' }], run: 'git config core.hooksPath /no/such/hooks' }],
+  });
+  await assert.rejects(
+    run(dir, { candidates: [cand('foo')], check: NEEDS_FIX }),
+    /the fixer call on try 1 for foo changed the repo at .*local git config gained core\.hookspath=\/no\/such\/hooks/,
+  );
+});
+
+test('an agent that edits the owner\'s checkout through an absolute path stops the run with an error', async () => {
+  const dir = workRepo(FILES);
+  const repo = owners.get(dir);
+  withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], run: `echo x >> ${JSON.stringify(path.join(repo, 'src/b.py'))}` }] });
+  await assert.rejects(run(dir, { candidates: [cand('foo')] }), /the cleaner call for foo changed .*the checkout changed \(M src\/b\.py\)/);
+});
+
+test('removeCandidates refuses to run without the owner\'s repo folder', async () => {
+  const dir = workRepo(FILES);
+  await assert.rejects(
+    removeCandidates({ dir, config: { check: PASS, testPaths: DEFAULT_TEST_PATHS }, candidates: [], findCandidates: async () => [], budget: { spent: 0, limit: 100 }, log: () => {} }),
+    /repoDir/,
+  );
+});
+
+test('the budget is checked before each fixer try: at the reserve it stops, resets and records nothing', async () => {
+  const dir = workRepo(FILES);
+  const before = head(dir);
+  const claude = withFake({
+    cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], cost: 1 }],
+    fixer: [{ output: FIXED, edits: [{ file: 'tests/test_a.py', to: 'fixed\n' }], cost: 0.5 }],
+  });
+  const res = await run(dir, { candidates: [cand('foo'), cand('baz', 'src/b.py')], check: NEEDS_FIX, budget: { spent: 4, limit: 8 } });
+  assert.equal(res.stoppedForBudget, true);
+  assert.deepEqual(res.commits, []);
+  assert.deepEqual(res.recorded, []);
+  assert.deepEqual(calls(claude, 'claude').map((c) => c.role), ['cleaner']);
+  assert.equal(head(dir), before);
+  assert.equal(git(dir, 'status', '--porcelain'), '');
+  assert.ok(res.lines.some((l) => l.startsWith('Stopping: $5.00 spent of $8.00')), res.lines.join('\n'));
+});
+
+test('the budget check before a fixer try lets the try go ahead while under the reserve', async () => {
+  const dir = workRepo(FILES);
+  const claude = withFake({
+    cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], cost: 0.5 }],
+    fixer: [{ output: FIXED, edits: [{ file: 'tests/test_a.py', to: 'fixed\n' }], cost: 2 }],
+  });
+  const res = await run(dir, { candidates: [cand('foo')], check: NEEDS_FIX, budget: { spent: 4, limit: 8 } });
+  assert.equal(res.commits.length, 1);
+  assert.equal(calls(claude, 'claude').length, 2);
+});
+
+test('a new ignored symlink to a folder outside is removed without touching what it points at', async () => {
+  const dir = workRepo(IGNORING);
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'outside-')));
+  fs.writeFileSync(path.join(outside, 'precious.txt'), 'keep\n');
+  withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], run: `ln -s ${JSON.stringify(outside)} build && ln -s ${JSON.stringify(outside)} link.pyc` }] });
+  const res = await run(dir, { candidates: [cand('foo')] });
+  assert.equal(res.commits.length, 1);
+  assert.ok(!fs.existsSync(path.join(dir, 'build')) && !fs.existsSync(path.join(dir, 'link.pyc')));
+  assert.equal(fs.readFileSync(path.join(outside, 'precious.txt'), 'utf8'), 'keep\n');
 });

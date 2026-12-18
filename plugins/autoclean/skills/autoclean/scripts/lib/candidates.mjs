@@ -28,6 +28,16 @@ function compare(a, b) {
   );
 }
 
+// Keys the finders report at more than one place: two unreachable blocks after `return` in one
+// file, say, or two unused methods of the same name in different classes. Such a key can't tell
+// the items apart, in the static check or in the state file, so neither is proposed. The same
+// item reported twice, at the same line, is not a clash.
+function clashingKeys(all) {
+  const lines = new Map();
+  for (const c of all) lines.set(c.key, (lines.get(c.key) ?? new Set()).add(c.line));
+  return new Set([...lines].filter(([, at]) => at.size > 1).map(([key]) => key));
+}
+
 function firstPerKey() {
   const seen = new Set();
   return (c) => {
@@ -38,7 +48,9 @@ function firstPerKey() {
 }
 
 export function selectCandidates(all, { config, tracked, isRecorded }) {
+  const clashing = clashingKeys(all);
   return all
+    .filter((c) => !clashing.has(c.key))
     .filter((c) => !NEVER_CANDIDATES.some((pattern) => path.matchesGlob(c.file, pattern)))
     .filter((c) => !isTestPath(c.file, config.testPaths))
     .filter((c) => !isIgnored(c, config.ignore))

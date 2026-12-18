@@ -1,11 +1,14 @@
-import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isTestPath } from './config.mjs';
 import { candidateKey } from './candidates.mjs';
+import { runSync, minutes } from './proc.mjs';
+import { trackedFiles } from './git.mjs';
+
+// Each finder run gets this long; `npx -y knip` may download first. Tests lower it.
+export const finderLimits = { timeoutMs: 10 * 60_000 };
 
 const VULTURE_LINE = /^(.+?):(\d+): (?:unused (\w+) '(.+)'|unreachable code (after '.+?')) \((\d+)% confidence/;
-const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 export class FinderError extends Error {
   constructor(tool, detail) {
@@ -79,21 +82,16 @@ export function scriptTargets(pyprojectText) {
   return targets;
 }
 
+// Runs a finder and returns its stdout. A finder that is missing, fails or runs past the time
+// limit throws a FinderError that says so. Exit codes in okCodes mean "found something".
 function runTool(tool, command, args, cwd, okCodes) {
-  return new Promise((resolve, reject) => {
-    execFile(command, args, { cwd, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8' }, (err, stdout, stderr) => {
-      if (!err) return resolve(stdout);
-      if (err.code === 'ENOENT') return reject(new FinderError(tool, `${command} was not found on PATH`));
-      if (typeof err.code === 'number' && okCodes.includes(err.code)) return resolve(stdout);
-      reject(new FinderError(tool, `exit ${err.code ?? err.signal}: ${String(stderr).trim() || err.message}`));
-    });
-  });
-}
-
-function trackedFiles(dir) {
-  return execFileSync('git', ['ls-files', '-z'], { cwd: dir, encoding: 'utf8', maxBuffer: MAX_OUTPUT_BYTES })
-    .split('\0')
-    .filter(Boolean);
+  const res = runSync(command, args, { cwd, timeoutMs: finderLimits.timeoutMs });
+  if (res.timedOut) throw new FinderError(tool, `timed out after ${minutes(finderLimits.timeoutMs)}`);
+  if (res.error?.code === 'ENOENT') throw new FinderError(tool, `${command} was not found on PATH`);
+  if (res.error) throw new FinderError(tool, res.error.message);
+  if (res.status === 0 || okCodes.includes(res.status)) return res.stdout;
+  const detail = res.stderr.trim() || res.stdout.trim().slice(0, 500);
+  throw new FinderError(tool, `exit ${res.status ?? 'by signal'}${detail ? `: ${detail}` : ''}`);
 }
 
 async function runVulture(dir, config) {
@@ -108,11 +106,11 @@ async function runVulture(dir, config) {
     const names = scriptTargets(fs.readFileSync(pyproject, 'utf8'));
     if (names.length > 0) args.push('--ignore-names', names.join(','));
   }
-  return parseVulture(await runTool('vulture', 'uvx', args, dir, [3]));
+  return parseVulture(runTool('vulture', 'uvx', args, dir, [3]));
 }
 
 async function runKnip(dir) {
-  const out = await runTool('knip', 'npx', ['-y', 'knip', '--reporter', 'json', '--no-progress'], dir, [1]);
+  const out = runTool('knip', 'npx', ['-y', 'knip', '--reporter', 'json', '--no-progress'], dir, [1]);
   let report;
   try {
     report = JSON.parse(out);
@@ -123,7 +121,7 @@ async function runKnip(dir) {
 }
 
 export async function runFinders(dir, config) {
-  const tracked = trackedFiles(dir);
+  const tracked = [...trackedFiles(dir)];
   const found = [];
   if (tracked.some((f) => f.endsWith('.py') && !isTestPath(f, config.testPaths))) {
     found.push(...(await runVulture(dir, config)));

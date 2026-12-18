@@ -11,6 +11,7 @@ import {
   deliver,
   openAutocleanPr,
   parseCandidateKeys,
+  ghLimits,
   prBody,
   prTitle,
 } from '../skills/autoclean/scripts/lib/pr.mjs';
@@ -89,7 +90,8 @@ test('deliver with a remote pushes the branch and runs gh pr create', () => {
   const wt = path.join(process.env.AUTOCLEAN_HOME, 'wt');
   execFileSync('git', ['worktree', 'add', '-q', '-b', 'autoclean/2026-12-18', wt, 'main'], { cwd: repo });
   const dir = useGh({ 'pr create': 'raw:https://x/pull/9\n' });
-  const res = deliver({ repoDir: repo, wtPath: wt, remote: true, baseBranch: 'main', branch: 'autoclean/2026-12-18', title: 'Remove 1 unused import', body: 'hello body' });
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8' }).trim();
+  const res = deliver({ repoDir: repo, wtPath: wt, remote: true, baseBranch: 'main', branch: 'autoclean/2026-12-18', sha, title: 'Remove 1 unused import', body: 'hello body' });
   assert.deepEqual(res, { kind: 'pr', url: 'https://x/pull/9' });
   const [args] = calls(dir, 'gh');
   assert.deepEqual(args.slice(0, 7), ['pr', 'create', '--base', 'main', '--head', 'autoclean/2026-12-18', '--title']);
@@ -107,7 +109,8 @@ test('deliver passes the body through the body file', () => {
   const dir = useGh({});
   // A gh that copies the body file somewhere we can read after deliver deletes it.
   fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh\nwhile [ "$1" != "--body-file" ]; do shift; done\ncp "$2" "${dir}/body.copy"\necho https://x/pull/1\n`, { mode: 0o755 });
-  deliver({ repoDir: repo, wtPath: wt, remote: true, baseBranch: 'main', branch: 'autoclean/b', title: 't', body: 'hello body' });
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8' }).trim();
+  deliver({ repoDir: repo, wtPath: wt, remote: true, baseBranch: 'main', branch: 'autoclean/b', sha, title: 't', body: 'hello body' });
   assert.equal(fs.readFileSync(path.join(dir, 'body.copy'), 'utf8'), 'hello body');
 });
 
@@ -116,4 +119,43 @@ test('deliver without a remote makes no gh call', () => {
   const res = deliver({ repoDir: process.cwd(), wtPath: process.cwd(), remote: false, baseBranch: 'main', branch: 'autoclean/x', title: 't', body: 'b' });
   assert.deepEqual(res, { kind: 'branch', branch: 'autoclean/x' });
   assert.deepEqual(calls(dir, 'gh'), []);
+});
+
+test('deliver pushes the sha it is given, not whatever the branch has moved on to', () => {
+  const repo = tempRepo({ 'a.txt': 'a\n' }, { remote: true });
+  const wt = path.join(process.env.AUTOCLEAN_HOME, 'wt');
+  const g = (...args) => execFileSync('git', args, { cwd: wt, encoding: 'utf8' }).trim();
+  execFileSync('git', ['worktree', 'add', '-q', '-b', 'autoclean/2026-12-18', wt, 'main'], { cwd: repo });
+  fs.writeFileSync(path.join(wt, 'a.txt'), 'checked\n');
+  g('commit', '-qam', 'checked');
+  const checked = g('rev-parse', 'HEAD');
+  g('commit', '-q', '--allow-empty', '-m', 'unreviewed');
+  useGh({ 'pr create': 'raw:https://x/pull/9\n' });
+  deliver({ repoDir: repo, wtPath: wt, remote: true, baseBranch: 'main', branch: 'autoclean/2026-12-18', sha: checked, title: 't', body: 'b' });
+  const remote = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: repo, encoding: 'utf8' }).trim();
+  assert.equal(execFileSync('git', ['rev-parse', 'autoclean/2026-12-18'], { cwd: remote, encoding: 'utf8' }).trim(), checked);
+});
+
+test('deliver refuses to push without a full sha', () => {
+  const repo = tempRepo({ 'a.txt': 'a\n' }, { remote: true });
+  const dir = useGh({});
+  assert.throws(
+    () => deliver({ repoDir: repo, wtPath: repo, remote: true, baseBranch: 'main', branch: 'autoclean/x', title: 't', body: 'b' }),
+    /full sha/,
+  );
+  assert.deepEqual(calls(dir, 'gh'), []);
+});
+
+test('a gh call past the time limit is killed and throws saying it timed out', () => {
+  const dir = useGh({});
+  fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+  const saved = ghLimits.timeoutMs;
+  ghLimits.timeoutMs = 500;
+  const started = Date.now();
+  try {
+    assert.throws(() => openAutocleanPr(process.cwd()), /gh pr list .* timed out after 500 ms/);
+  } finally {
+    ghLimits.timeoutMs = saved;
+  }
+  assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
 });

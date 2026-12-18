@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseVulture, parseKnip, scriptTargets, runFinders, FinderError } from '../skills/autoclean/scripts/lib/finders.mjs';
+import { parseVulture, parseKnip, scriptTargets, runFinders, FinderError, finderLimits } from '../skills/autoclean/scripts/lib/finders.mjs';
 import { loadConfig } from '../skills/autoclean/scripts/lib/config.mjs';
 import { fakeBins, calls } from './helpers/fake-bin.mjs';
 
@@ -161,4 +161,24 @@ test('runFinders throws FinderError on unparsable knip output or a crash', async
     const bin = fakeBins({ npx: spec });
     await withPath(bin, () => assert.rejects(runFinders(repo, loadConfig(repo)), FinderError));
   }
+});
+
+test('a finder past the time limit is killed and fails with a reason that says it timed out', async () => {
+  const repo = makeRepo({ 'package.json': '{}' });
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'hang-bin-'));
+  const pidFile = path.join(bin, 'grandchild.pid');
+  // npx that starts a grandchild holding the output open, then hangs.
+  fs.writeFileSync(path.join(bin, 'npx'), `#!/bin/sh\nsleep 30 &\necho $! > "${pidFile}"\nsleep 30\n`, { mode: 0o755 });
+  const saved = finderLimits.timeoutMs;
+  finderLimits.timeoutMs = 3000;
+  const started = Date.now();
+  try {
+    await withPath(bin, () => assert.rejects(runFinders(repo, loadConfig(repo)), (err) => err instanceof FinderError && /knip failed: timed out after 3000 ms/.test(err.message)));
+  } finally {
+    finderLimits.timeoutMs = saved;
+  }
+  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  await new Promise((res) => setTimeout(res, 100));
+  assert.throws(() => process.kill(pid, 0), /ESRCH/);
 });

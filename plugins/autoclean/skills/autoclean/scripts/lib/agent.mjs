@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { killGroup, minutes } from './proc.mjs';
 
 const PROMPTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../prompts');
 const CALL_TIMEOUT_MS = 20 * 60_000;
@@ -9,7 +10,9 @@ const CALL_TIMEOUT_MS = 20 * 60_000;
 const WRITE_TOOLS = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
 const READ_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'];
 
-const DENIED = [
+// The driver does all git work. A worktree shares refs, local config and hooks with the owner's
+// repo, so every git command that writes to them, or to the index, is denied too.
+export const DENIED = [
   'Bash(git commit:*)',
   'Bash(git push:*)',
   'Bash(git reset:*)',
@@ -17,6 +20,28 @@ const DENIED = [
   'Bash(git switch:*)',
   'Bash(git stash:*)',
   'Bash(git rebase:*)',
+  'Bash(git add:*)',
+  'Bash(git branch:*)',
+  'Bash(git tag:*)',
+  'Bash(git update-ref:*)',
+  'Bash(git symbolic-ref:*)',
+  'Bash(git config:*)',
+  'Bash(git worktree:*)',
+  'Bash(git remote:*)',
+  'Bash(git fetch:*)',
+  'Bash(git pull:*)',
+  'Bash(git merge:*)',
+  'Bash(git cherry-pick:*)',
+  'Bash(git revert:*)',
+  'Bash(git restore:*)',
+  'Bash(git clean:*)',
+  'Bash(git am:*)',
+  'Bash(git apply:*)',
+  'Bash(git gc:*)',
+  'Bash(git prune:*)',
+  'Bash(git filter-branch:*)',
+  'Bash(git replace:*)',
+  'Bash(git notes:*)',
   'Bash(gh:*)',
   'WebFetch',
   'WebSearch',
@@ -99,6 +124,8 @@ function buildArgs(spec) {
 
 // Runs one headless `claude -p` call, with the prompt on stdin. Never rejects: any failure
 // resolves { ok: false, error }, and costUsd is whatever the call reported (0 if nothing).
+// claude leads its own process group. On a timeout the whole group is killed, and since the call
+// reported nothing, it counts at its role's spending cap.
 export function callAgent(role, vars, { cwd, timeoutMs = CALL_TIMEOUT_MS }) {
   return new Promise((resolve) => {
     let settled = false;
@@ -114,7 +141,7 @@ export function callAgent(role, vars, { cwd, timeoutMs = CALL_TIMEOUT_MS }) {
       const spec = ROLES[role];
       if (!spec) throw new Error(`unknown role ${role}`);
       const prompt = renderPrompt(role, vars);
-      child = spawn('claude', buildArgs(spec), { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn('claude', buildArgs(spec), { cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
       child.stdin.on('error', () => {});
       child.stdin.end(prompt);
     } catch (err) {
@@ -126,8 +153,8 @@ export function callAgent(role, vars, { cwd, timeoutMs = CALL_TIMEOUT_MS }) {
     child.stdout.on('data', (d) => { stdout += d; });
     child.stderr.on('data', (d) => { stderr += d; });
     timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      finish({ ok: false, output: undefined, costUsd: 0, error: `claude call timed out after ${Math.round(timeoutMs / 60_000)} minutes` });
+      if (child.pid) killGroup(child.pid);
+      finish({ ok: false, output: undefined, costUsd: ROLES[role].budgetUsd, error: `claude call timed out after ${minutes(timeoutMs)}` });
     }, timeoutMs);
     child.on('error', (err) => finish({ ok: false, output: undefined, costUsd: 0, error: `could not run claude: ${err.message}` }));
     child.on('close', (code) => {

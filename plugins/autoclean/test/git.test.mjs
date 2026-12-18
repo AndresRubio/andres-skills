@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   GitError, git, defaultBase, createWorktree, removeWorktree, trackedFiles, blobHash, head, stageAll, stageTracked, resetHard,
-  stagedFiles, unstagedPaths, restoreFromIndex, commit, rebuild, showCommit,
+  stagedFiles, unstagedPaths, restoreFromIndex, commit, rebuild, showCommit, gitLimits, untrackedFiles, ignoredPaths, writeTree,
+  readTree, statusLines, currentBranchRef, unmergedAutocleanBranches,
 } from '../skills/autoclean/scripts/lib/git.mjs';
 import { autocleanHome } from '../skills/autoclean/scripts/lib/state.mjs';
 import { tempRepo } from './helpers/repo.mjs';
@@ -420,4 +421,88 @@ test('showCommit returns the message and the patch', () => {
   assert.match(text, /remove the old thing/);
   assert.match(text, /\+changed/);
   assert.match(text, /-a$/m);
+});
+
+test('a git call past the time limit is killed, hooks and all, and throws saying it timed out', () => {
+  const dir = tempRepo({ 'a.txt': 'a\n' });
+  const pidFile = path.join(dir, '..', `${path.basename(dir)}-hook.pid`);
+  // The hook leaves a grandchild that holds git's output open, which must not hold up the timeout.
+  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\nsleep 30 &\necho $! > "${pidFile}"\nsleep 30\n`, { mode: 0o755 });
+  write(dir, 'a.txt', 'b\n');
+  stageAll(dir);
+  const saved = gitLimits.timeoutMs;
+  gitLimits.timeoutMs = 3000;
+  const started = Date.now();
+  try {
+    assert.throws(() => commit(dir, 's', 'b'), (err) => err instanceof GitError && /git commit .*timed out after 3000 ms/.test(err.message));
+  } finally {
+    gitLimits.timeoutMs = saved;
+  }
+  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
+  const pid = Number(read(path.dirname(pidFile), path.basename(pidFile)));
+  let alive = true;
+  for (let i = 0; i < 50 && alive; i++) {
+    try {
+      process.kill(pid, 0);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false, 'the hook\'s grandchild is still running');
+});
+
+test('untrackedFiles leaves out ignored files, and ignoredPaths lists them, a whole ignored directory once', () => {
+  const dir = tempRepo({ '.gitignore': '*.log\nbuild/\n', 'src/a.py': 'x\n' });
+  write(dir, 'new.py', 'n\n');
+  write(dir, 'run.log', 'l\n');
+  write(dir, 'build/deep/out.txt', 'o\n');
+  write(dir, 'src/trace.log', 't\n');
+  assert.deepEqual(untrackedFiles(dir), ['new.py']);
+  assert.deepEqual(ignoredPaths(dir).sort(), ['build/', 'run.log', 'src/trace.log']);
+  assert.deepEqual(ignoredPaths(dir, 'build/'), ['build/deep/out.txt']);
+});
+
+test('readTree puts back the index writeTree recorded, and leaves the working tree alone', () => {
+  const dir = tempRepo({ 'a.txt': 'a\n', 'b.txt': 'b\n' });
+  write(dir, 'a.txt', 'staged\n');
+  stageAll(dir);
+  const tree = writeTree(dir);
+  write(dir, 'b.txt', 'sneaky\n');
+  write(dir, 'c.txt', 'new\n');
+  git(dir, 'add', 'b.txt', 'c.txt');
+  readTree(dir, tree);
+  assert.deepEqual(stagedFiles(dir), ['a.txt']);
+  assert.deepEqual(unstagedPaths(dir), ['b.txt', 'c.txt']);
+  assert.equal(read(dir, 'b.txt'), 'sneaky\n');
+});
+
+test('statusLines shows staged, unstaged and untracked changes', () => {
+  const dir = tempRepo({ 'a.txt': 'a\n', 'b.txt': 'b\n' });
+  assert.equal(statusLines(dir), '');
+  write(dir, 'a.txt', 'x\n');
+  write(dir, 'b.txt', 'y\n');
+  git(dir, 'add', 'b.txt');
+  write(dir, 'new/c.txt', 'c\n');
+  assert.deepEqual(statusLines(dir).split('\0').filter(Boolean).sort(), [' M a.txt', '?? new/c.txt', 'M  b.txt']);
+});
+
+test('currentBranchRef names the checked out branch, and is null when HEAD is detached', () => {
+  const dir = tempRepo({ 'a.txt': 'a\n' });
+  assert.equal(currentBranchRef(dir), 'refs/heads/main');
+  git(dir, 'checkout', '-q', '--detach');
+  assert.equal(currentBranchRef(dir), null);
+});
+
+test('unmergedAutocleanBranches lists only autoclean branches with commits the base lacks', () => {
+  const dir = tempRepo({ 'a.txt': 'a\n' });
+  git(dir, 'branch', 'autoclean/2026-12-01');
+  git(dir, 'checkout', '-q', '-b', 'autoclean/2026-12-08');
+  commitFile(dir, 'a.txt', 'b\n');
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  commitFile(dir, 'a.txt', 'c\n');
+  git(dir, 'checkout', '-q', 'main');
+  assert.deepEqual(unmergedAutocleanBranches(dir, 'main'), ['autoclean/2026-12-08']);
+  git(dir, 'merge', '-q', '--ff-only', 'autoclean/2026-12-08');
+  assert.deepEqual(unmergedAutocleanBranches(dir, 'main'), []);
 });

@@ -55,8 +55,23 @@ test('never selects files under docs, whatever the config says', () => {
   assert.deepEqual(out.map((c) => c.file), ['src/b.py']);
 });
 
-test('keeps only the first candidate per key', () => {
-  const all = [cand({ name: 'read_only', line: 5 }), cand({ name: 'read_only', line: 9 }), cand({ name: 'other' })];
-  const out = run(all);
-  assert.deepEqual(out.map((c) => [c.name, c.line]), [['other', 1], ['read_only', 5]]);
+test('leaves out a key the finders report at two places, since it cannot tell them apart', () => {
+  const all = [
+    cand({ name: 'read_only', line: 5 }),
+    cand({ name: 'read_only', line: 9 }),
+    cand({ kind: 'unreachable', name: "after 'return'", line: 3 }),
+    cand({ kind: 'unreachable', name: "after 'return'", line: 12 }),
+    cand({ name: 'other' }),
+  ];
+  assert.deepEqual(run(all).map((c) => [c.name, c.line]), [['other', 1]]);
+});
+
+test('the same item reported twice at the same line is proposed once', () => {
+  const all = [cand({ kind: 'file', name: 'old.ts', file: 'old.ts' }), cand({ kind: 'file', name: 'old.ts', file: 'old.ts' })];
+  assert.deepEqual(run(all).map((c) => c.key), ['vulture:file:old.ts:old.ts']);
+});
+
+test('a clashing key takes no slot under maxRemovals', () => {
+  const all = [cand({ name: 'dup', line: 2, confidence: 100 }), cand({ name: 'dup', line: 8, confidence: 100 }), cand({ name: 'next' })];
+  assert.deepEqual(run(all, { config: { maxRemovals: 1 } }).map((c) => c.name), ['next']);
 });

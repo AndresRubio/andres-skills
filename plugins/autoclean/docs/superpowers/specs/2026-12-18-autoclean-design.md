@@ -60,9 +60,9 @@ The owner approved a local run and a plugin, which rules out C. Picking A over B
 ### What the owner sees
 
 - `/autoclean` in any repo runs it once on that repo and prints the summary. `autoclean find` lists the candidates without calling any model, at no cost.
-- `autoclean sweep <projects-folder>` runs it on every repo in that folder that has `.claude/autoclean.json`, one repo at a time, and writes one summary for the whole sweep. A weekly scheduled task will call it, created only after the trial and with the owner's yes.
+- `autoclean sweep <projects-folder>` runs it on every repo in that folder that has `.claude/autoclean.json`, one repo at a time, and writes one summary for the whole sweep. It rewrites the summary before and after each repo, so a sweep that hangs or is killed still leaves one, and it names the repo the sweep stopped in. A weekly scheduled task will call it, created only after the trial and with the owner's yes.
 - For each repo, at most one pull request on a branch named `autoclean/<date>`, titled like "Remove 6 unused functions and 2 unused imports". The body lists each removal with the line the finder reported, the candidates the agent skipped and why (so the owner can add them to the ignore list), the commits to revert one removal, and the run's cost. A repo with no remote gets the local branch and a line in the summary instead.
-- No pull request when there are no candidates, when nothing survives, or when an earlier autoclean pull request in that repo is still open.
+- No pull request when there are no candidates, when nothing survives, or when an earlier autoclean pull request in that repo is still open. A repo with no remote is skipped the same way, with status `skipped-open-branch`, while a local `autoclean/*` branch from an earlier run is not merged into the default branch, since a new run would make the same removals again. Deleting that branch without merging lets those candidates come back; the `ignore` list stops them for good.
 
 ### Layout (Claude's call)
 
@@ -71,7 +71,7 @@ plugins/autoclean/
   .claude-plugin/plugin.json
   skills/autoclean/SKILL.md                the /autoclean command: runs the CLI on the current repo, relays the summary
   skills/autoclean/scripts/autoclean.mjs   CLI: run [repo], sweep <folder>, find [repo]
-  skills/autoclean/scripts/lib/*.mjs       finders, candidates, git, check, agent calls, review, pull request, report
+  skills/autoclean/scripts/lib/*.mjs       finders, candidates, git, check, agent calls, the guard on the owner's repo, review, pull request, report, time-limited processes
   skills/autoclean/prompts/*.md            cleaner, fixer and the four reviewers
   test/                                    node --test, with fake `claude`, `gh`, `uvx` and `npx` binaries
   test/fixtures/                           a small Python repo with planted dead code and a planted false positive
@@ -83,7 +83,7 @@ The CLI sits inside the skill folder because issue-pipeline does the same (`skil
 
 ### Repo config (Claude's call)
 
-`.claude/autoclean.json` in the target repo is optional. Its presence opts the repo into the sweep, and a by-hand run works without it. Fields, each with a default:
+`.claude/autoclean.json` in the target repo is optional. Its presence in the checkout opts the repo into the sweep, and a by-hand run works without it. A run reads it from the default branch, the same base its worktree starts from, so a change to it takes effect once it is committed there, and pushed when the repo has a remote. When the checkout's copy differs, the log says so. Fields, each with a default:
 
 | Field | Default |
 |---|---|
@@ -100,7 +100,7 @@ Finders are the source of truth, the way Uber's flag system is. All run without 
 - Python: `uvx vulture` for unused functions, classes, methods, variables and imports.
 - JavaScript and TypeScript: `npx knip` with its JSON reporter, for unused files, exports and types. Its dependency reports are ignored.
 
-Each report becomes a candidate with an id, kind, name, file, line, finder, confidence and the finder's own line as evidence. The driver drops candidates on the ignore list, candidates recorded in the state file (see below) whose file hasn't changed since, and anything outside files git tracks. It orders the rest by confidence, highest first, and takes `maxRemovals`.
+Each report becomes a candidate with an id, kind, name, file, line, finder, confidence and the finder's own line as evidence. The driver drops candidates on the ignore list, candidates recorded in the state file (see below) whose file hasn't changed since, and anything outside files git tracks. It also drops any id the finders report at more than one place, such as two unreachable blocks after `return` in one file or two unused methods with the same name in different classes of one file, since the id can't tell them apart in the static check or the state file. It orders the rest by confidence, highest first, and takes `maxRemovals`.
 
 Default exclusions (Claude's call, from a dry run on boe-agent on 2026-12-18, where vulture reported 307 items: 289 were in test files, which pytest fixtures and steps dominate, and most of the rest were route and error handlers registered by decorator; with both excluded, 6 remained):
 
@@ -112,25 +112,34 @@ Default exclusions (Claude's call, from a dry run on boe-agent on 2026-12-18, wh
 
 ### One run on one repo
 
-1. Skip the repo when an autoclean pull request is open there or the finders report nothing.
-2. Make a worktree outside the repo from the tip of the default branch (the remote's when there is one), on a new `autoclean/<date>` branch, and run `setup`.
-3. Run the check before changing anything. If it fails, stop and report that the default branch is already failing.
-4. For each candidate, call the cleaner. It removes the candidate and follows it through: callers, parameters that only fed it, tests that only tested it, and imports left unused. It returns `removed` or `skipped` with a reason. A skip goes into the state file.
-5. After a removal, run the check. If it fails, call the fixer, up to three times. After each fixer call the driver reverts any change outside `testPaths` and counts that try as failed. If the check still fails, reset to the last commit and record the candidate as failed. If it passes, commit with the subject "Remove `<name>`" and the finder's line in the body. One candidate, one commit. The commit runs the target repo's own git hooks (no `--no-verify`, Claude's call). A commit a hook refuses counts as a failed candidate, with the hook's output in the log.
-6. Static check: run the finders again. Every removed candidate must be gone. A new report in a file a commit touched means the cleaner stopped propagating early (a failure the post names), and that commit fails.
-7. The four reviewers run in parallel over the branch, each with the candidate list and the diff of every commit, and each returns a pass or a fail with a reason for every commit:
+1. Skip the repo when an autoclean pull request is open there. With no remote, skip it when a local `autoclean/*` branch is not merged into the default branch yet.
+2. Make a worktree outside the repo from the tip of the default branch (the remote's when there is one), on a new `autoclean/<date>` branch. Read the config from the worktree and run `setup` there.
+3. Run the finders in the worktree and select the candidates there, so they come from the base the removals start from, not from whatever branch or uncommitted edits the owner's checkout holds. If nothing is selected, remove the worktree and its branch and stop, with no model call. `autoclean find` still reads the owner's checkout as it is.
+4. Run the check before changing anything. If it fails, stop and report that the default branch is already failing.
+5. For each candidate, call the cleaner. It removes the candidate and follows it through: callers, parameters that only fed it, tests that only tested it, and imports left unused. It returns `removed` or `skipped` with a reason. A skip goes into the state file.
+6. After a removal, run the check. If it fails, call the fixer, up to three times. After each fixer call the driver puts the index back to what it had staged, so an edit the fixer staged itself is treated like any other, then reverts any change outside `testPaths` and counts that try as failed. If the check still fails, reset to the last commit and record the candidate as failed. If it passes, commit with the subject "Remove `<name>`" and the finder's line in the body. One candidate, one commit. The commit runs the target repo's own git hooks (no `--no-verify`, Claude's call). A commit a hook refuses counts as a failed candidate, with the hook's output in the log.
+7. Static check: run the finders again. Every removed candidate must be gone. A new report in a file a commit touched means the cleaner stopped propagating early (a failure the post names), and that commit fails.
+8. The four reviewers run in parallel over the branch, each with the candidate list and the diff of every commit, and each returns a pass or a fail with a reason for every commit:
    - only deletes: the commit removes or simplifies code and adds nothing new;
    - behaviour unchanged: everything still reachable behaves the same;
    - stays on the list: it removes only its own candidate and what that candidate alone needed;
    - no agent leftovers: no comments, notes or files about the removal itself.
-8. Rebuild the branch from its base with only the commits that passed every check. A commit that no longer applies once the failed ones are gone (the next removal in the same file, say) is dropped as well, is not recorded in state, and is tried again next run. If any commit was dropped, run the check again, and if it fails, abandon the run. If no commit is left, the run ends with no removal.
-9. Push and open the pull request, or keep the local branch when there is no remote. Remove the worktree and keep the branch.
+
+   The reviewers only read. The driver notes HEAD and the worktree's status before they run, and if HEAD moved or the worktree has any new change, tracked or untracked, the run ends as `abandoned` with the reason "a reviewer changed the branch". New ignored files, such as a test cache, are deleted. A commit that a reviewer left out of its answer, with no verdict, stays out of the pull request but is not recorded in state, the same as a dropped commit in the next step, so a reviewer's formatting slip doesn't hide a good candidate. A commit that some reviewer did fail is recorded as failed.
+9. Rebuild the branch from its base with only the commits that passed every check. A commit that no longer applies once the failed ones are gone (the next removal in the same file, say) is dropped as well, is not recorded in state, and is tried again next run. If any commit was dropped, run the check again, and if it fails, abandon the run. If no commit is left, the run ends with no removal.
+10. Push the last kept commit by its sha to `autoclean/<date>` on the remote and open the pull request, or keep the local branch when there is no remote. Pushing by sha rather than by branch name means the pull request holds exactly the commits the run checked and lists. Remove the worktree and keep the branch.
 
 ### Agent calls (Claude's call)
 
 Every call is `claude -p` in the worktree with `--output-format json`, `--json-schema` for its answer, `--max-budget-usd`, `--no-session-persistence`, `--setting-sources project`, `--strict-mcp-config` and an explicit tool list.
 
-The two settings flags come from a spike on 2026-12-18. Without them, a headless call in this machine's setup loaded 15 user-level plugins (guards, humanizer, check-gate and router among them), 5 MCP servers including Gmail and Linear, and 189 tools, and took 18 seconds to answer "ok". With them it loaded only Claude Code's 4 built-in plugins, no MCP server and 29 tools, took 2 seconds, and still read the repo's own `CLAUDE.md`. So the agents follow each repo's conventions and can't reach the owner's mail or tracker. The cleaner and fixer get Read, Edit, Write, Grep, Glob and Bash. The reviewers get Read, Grep, Glob and Bash. No call may run `git commit`, `git push`, `gh` or any web tool; the driver does all git work.
+The two settings flags come from a spike on 2026-12-18. Without them, a headless call in this machine's setup loaded 15 user-level plugins (guards, humanizer, check-gate and router among them), 5 MCP servers including Gmail and Linear, and 189 tools, and took 18 seconds to answer "ok". With them it loaded only Claude Code's 4 built-in plugins, no MCP server and 29 tools, took 2 seconds, and still read the repo's own `CLAUDE.md`. So the agents follow each repo's conventions and can't reach the owner's mail or tracker. The cleaner and fixer get Read, Edit, Write, Grep, Glob and Bash. The reviewers get Read, Grep, Glob and Bash. No call may run `gh`, a web tool, or a git command that writes to refs, config, the index, the working tree or a remote: `git commit`, `push`, `reset`, `checkout`, `switch`, `stash`, `rebase`, `add`, `branch`, `tag`, `update-ref`, `symbolic-ref`, `config`, `worktree`, `remote`, `fetch`, `pull`, `merge`, `cherry-pick`, `revert`, `restore`, `clean`, `am`, `apply`, `gc`, `prune`, `filter-branch`, `replace` and `notes` are all denied. The driver does all git work.
+
+The deny list matches command prefixes, and the agents have Bash, so it is not the only guard. A worktree shares refs, local config and hooks with the owner's repo, and an agent could also reach the owner's checkout through an absolute path. So before every agent call (the cleaner, each fixer try, and the four reviewers as one batch) the driver records the owner's refs, the branch and commit its checkout has checked out, its local git config and the status of the checkout, and compares them right after the call. The worktree's own branch is left out, since the driver checks HEAD itself. Any other change ends the run with status `error`, and the reason says which call it was and what changed. The driver doesn't try to undo it.
+
+Around each cleaner and fixer call the driver also records the index and puts it back afterwards, and deletes every untracked path the call created, ignored ones included, so nothing the agent left outside a tracked file can make the check pass. Paths that were there before the call stay, and so does anything inside an ignored folder that was there before, such as `.venv` or `node_modules`.
+
+A call gets 20 minutes. `claude` runs in its own process group, and on a timeout the whole group is killed. A call that times out reports no cost, so it counts at its role's spending cap.
 
 | Role | Model and effort | Why |
 |---|---|---|
@@ -141,9 +150,13 @@ The two settings flags come from a spike on 2026-12-18. Without them, a headless
 
 ### Spending (Claude's call)
 
-There are three caps: one per call (`--max-budget-usd`), one per repo and one per sweep. The driver sums `total_cost_usd` from every call. When a repo's spending reaches its cap minus the room the four reviewers need, cleaning stops, and the commits made so far still go through review and can become a pull request. When the sweep's spending reaches its cap, the sweep starts no new repo. The amounts are set in the plan and adjusted after the trial.
+There are three caps: one per call (`--max-budget-usd`), one per repo and one per sweep. The driver sums `total_cost_usd` from every call. When a repo's spending reaches its cap minus the room the four reviewers need, cleaning stops, and the commits made so far still go through review and can become a pull request. The driver checks this before each candidate and before each fixer try. A candidate stopped before a fixer try is not recorded in state, so the next run tries it again. When the sweep's spending reaches its cap, the sweep starts no new repo, and each repo gets its own cap or what is left of the sweep's, whichever is smaller. The amounts are set in the plan and adjusted after the trial.
 
 Claude Code on this machine runs on a subscription, with no API key. So `total_cost_usd` and `--max-budget-usd` are estimates at list price, and what they really spend is the subscription's usage allowance. The summary says so.
+
+### Time limits (Claude's call)
+
+Nothing a run starts may stall it, since the weekly sweep runs with no one watching. The check and `setup` get 20 minutes each time they run, an agent call 20 minutes, a finder run 10 minutes (`npx -y knip` may download first), each git command 10 minutes, which covers the repo's own hooks on commit and push, and each `gh` call 2 minutes. On a timeout the process and everything it started are killed. A check that times out fails like any failing check. A finder, git or `gh` call that times out ends the repo's run with status `error` and a reason that says it timed out, and the sweep goes on to the next repo.
 
 ### State and reports (Claude's call)
 

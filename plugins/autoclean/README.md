@@ -18,13 +18,13 @@ node <plugin>/skills/autoclean/scripts/autoclean.mjs find [repo]
 
 `run` works on one repo, the current one when none is given. `sweep` runs every direct child of the folder that is a git repo and has `.claude/autoclean.json`, one at a time. `find` lists the candidates a run would try and calls no model. `run` and `sweep` print the path of the summary and then the summary, and exit with 1 when any repo ended in an error.
 
-It needs git, Node 22 or later, `uv` for vulture, `npx` for knip, Claude Code, and `gh` logged in for repos with a remote. A repo with no remote gets a local `autoclean/<date>` branch instead of a pull request.
+It needs git, Node 22 or later, `uv` for vulture, `npx` for knip, Claude Code, and `gh` logged in for repos with a remote. A repo with no remote gets a local `autoclean/<date>` branch instead of a pull request. While that branch is not merged, later runs skip the repo with status `skipped-open-branch`, the way an open pull request skips a repo with a remote. Deleting such a branch without merging lets its candidates come back in the next run; add them to the `ignore` list to stop them for good.
 
-The weekly sweep is meant to run as a scheduled task that calls `node <plugin>/skills/autoclean/scripts/autoclean.mjs sweep <projects folder>`.
+The weekly sweep is meant to run as a scheduled task that calls `node <plugin>/skills/autoclean/scripts/autoclean.mjs sweep <projects folder>`. The sweep rewrites its summary before and after each repo, so one that hangs or is killed still leaves a summary that names the repo it stopped in. Every finder, git, `gh` and Claude call has a time limit, so a hang ends that repo's run rather than the sweep.
 
 ## Config
 
-`.claude/autoclean.json` in the target repo is optional for `run` and opts the repo into `sweep`. Every field has a default:
+`.claude/autoclean.json` in the target repo is optional for `run` and opts the repo into `sweep`. A run reads it from the default branch, not from your checkout, so commit a change to it there, and push it when the repo has a remote, before it takes effect. The run's log says so when the two copies differ. Every field has a default:
 
 | Field | Default |
 |---|---|
@@ -41,4 +41,4 @@ Some things are never proposed, whatever the config says. Files under `docs/` ar
 
 Everything autoclean keeps lives in `~/.autoclean`, or in `$AUTOCLEAN_HOME` when that is set. `state/<repo>.json` records each candidate that didn't make it, with the reason and the hash of its file, so it isn't tried again until that file changes. A candidate whose pull request you close without merging is recorded the same way. `runs/<date>/` holds a log per repo and `summary.md`. Worktrees live in `worktrees/` only while a run lasts.
 
-There are three spending caps. Each Claude call has its own, from $0.50 to $1.50 depending on the role. A repo gets $8, and cleaning stops early enough to leave room for the reviewers. A sweep gets $40 and starts no new repo once it has spent that. Claude Code runs on a subscription here, so these amounts are estimates at list price, and the summary says so.
+There are three spending caps. Each Claude call has its own, from $0.50 to $1.50 depending on the role. A repo gets $8, and cleaning stops early enough to leave room for the reviewers. A sweep gets $40, starts no new repo once it has spent that, and never gives a repo more than what is left of it. Claude Code runs on a subscription here, so these amounts are estimates at list price, and the summary says so.

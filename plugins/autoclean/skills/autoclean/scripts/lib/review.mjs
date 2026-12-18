@@ -14,7 +14,7 @@ function matchCommit(shas, named) {
 }
 
 // Runs the four reviewers in parallel over every commit. A commit fails for each reviewer that
-// fails it or gives no verdict. Every call's cost is added to budget.spent. When a call fails,
+// fails it or gives no verdict; a missing verdict is marked noVerdict. Every call's cost is added to budget.spent. When a call fails,
 // ok is false and errors holds "<reviewer>: <error>" for each failed call.
 export async function reviewCommits({ dir, commits, budget }) {
   const shas = commits.map((c) => c.sha);
@@ -47,7 +47,7 @@ export async function reviewCommits({ dir, commits, budget }) {
     if (!res.ok) return;
     for (const sha of shas) {
       const verdict = verdicts.get(sha);
-      if (!verdict) failed.push({ sha, reviewer, reason: 'no verdict' });
+      if (!verdict) failed.push({ sha, reviewer, reason: 'no verdict', noVerdict: true });
       else if (!verdict.pass) failed.push({ sha, reviewer, reason: verdict.reason });
     }
   });
