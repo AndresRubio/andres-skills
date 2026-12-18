@@ -13,7 +13,8 @@ function matchCommit(shas, named) {
 }
 
 // Runs the four reviewers in parallel over every commit. A commit fails for each reviewer that
-// fails it or gives no verdict. Every call's cost is added to budget.spent.
+// fails it or gives no verdict. Every call's cost is added to budget.spent. When a call fails,
+// ok is false and errors holds "<reviewer>: <error>" for each failed call.
 export async function reviewCommits({ dir, commits, budget }) {
   const shas = commits.map((c) => c.sha);
   const vars = {
@@ -24,10 +25,14 @@ export async function reviewCommits({ dir, commits, budget }) {
 
   let ok = true;
   const failed = [];
+  const errors = [];
   results.forEach((res, i) => {
     budget.spent += res.costUsd ?? 0;
-    if (!res.ok) ok = false;
     const reviewer = REVIEWERS[i];
+    if (!res.ok) {
+      ok = false;
+      errors.push(`${reviewer}: ${res.error}`);
+    }
     // pass[sha] is false when any verdict for it fails; a sha with no entry has no verdict.
     const verdicts = new Map();
     const verdictList = res.ok && Array.isArray(res.output?.verdicts) ? res.output.verdicts : [];
@@ -45,7 +50,7 @@ export async function reviewCommits({ dir, commits, budget }) {
       else if (!verdict.pass) failed.push({ sha, reviewer, reason: verdict.reason });
     }
   });
-  return { ok, failed };
+  return { ok, failed, errors };
 }
 
 const keyOf = (message) => /^autoclean-key: (.+)$/m.exec(message)?.[1].trim();
