@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { RELEASING_KINDS } from './runs.mjs';
 
@@ -9,6 +9,36 @@ export function sessionStarted(home) {
   const runs = path.join(home, 'runs');
   if (!existsSync(runs)) return false;
   return readdirSync(runs, { withFileTypes: true }).some((entry) => entry.isDirectory() && entry.name.startsWith('run-'));
+}
+
+// The stops before the lock that a stage makes on purpose, each changing nothing on the tracker:
+// the source is not an issue, the repo has the pipeline off or another tracker, the checkout is
+// another repo, the issue may not be worked or already has a PR, the PR is from a fork or not on a
+// pipeline branch or needs the local runner, or another run holds the lock. In automatic mode the
+// session records which one with `pipeline.mjs stopped`, and ship-status parks the issue of any
+// session that stopped before the lock without one: an unexpected failure (hard rule 7) included.
+export const STOP_REASONS = ['source', 'disabled', 'tracker', 'repo', 'not-eligible', 'pr-open', 'fork', 'not-pipeline', 'needs-local', 'locked'];
+const STOPPED_FILE = 'stopped.json';
+
+export function recordStop(runDir, reason, now = new Date()) {
+  writeFileSync(path.join(runDir, STOPPED_FILE), `${JSON.stringify({ reason, at: now.toISOString() })}\n`);
+  return { stopped: reason };
+}
+
+// The reason a run folder under the pipeline home records, or null. Only a listed reason counts.
+export function stopReason(home) {
+  const runs = path.join(home, 'runs');
+  if (!existsSync(runs)) return null;
+  for (const entry of readdirSync(runs, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith('run-')) continue;
+    try {
+      const reason = JSON.parse(readFileSync(path.join(runs, entry.name, STOPPED_FILE), 'utf8'))?.reason;
+      if (STOP_REASONS.includes(reason)) return reason;
+    } catch {
+      // no file, or not one the command wrote
+    }
+  }
+  return null;
 }
 
 // What the session's own log says about how it ended. claude-code-action hides the session and
@@ -53,16 +83,18 @@ function traceLines(trace) {
   return ['', `From the session's log, tool names only: ${parts.join(', and ')}.`];
 }
 
-// The comment that parks an issue whose run never started. `run` is the marker's run: the Actions
-// run URL, or 'local' outside Actions. `edits` are the label edits that go with it (notStartedEdits):
-// when they take pipeline-go away the owner is told, because a reply does not bring the label back.
-export function notStartedBody(marker, run, edits = [], trace = null) {
+// The comments that park an issue whose run changed nothing: one whose session never started, and
+// one whose session started and stopped before the lock without saying why. `run` is the marker's
+// run: the Actions run URL, or 'local' outside Actions. `edits` are the label edits that go with it
+// (notStartedEdits): when they take pipeline-go away the owner is told, because a reply does not
+// bring the label back.
+function parkedBody(what, marker, run, edits, trace) {
   const log = run.startsWith('http') ? ` The log is at ${run}.` : '';
   const goRemoved = edits.some(([flag, label]) => flag === '--remove-label' && label === 'pipeline-go');
   return [
     marker,
     '',
-    `The run did not start: the session ended before the pipeline's Setup, so no stage ran and nothing was changed.${log}`,
+    `${what}${log}`,
     ...traceLines(trace),
     '',
     'Reply here once the cause is fixed to start a new run.',
@@ -70,11 +102,20 @@ export function notStartedBody(marker, run, edits = [], trace = null) {
   ].join('\n');
 }
 
-// The label edits that park an issue whose session never started. The session used no approval, so
-// pipeline-go stays, with one exception: an earlier run's lock still on the issue. The sweep starts
-// a stale lock again, and pipeline-go lets an issue through needs-decision (eligibility.mjs), so
-// with both left on every sweep would start the issue and every failed start would post a comment.
-// The lock is not this session's to remove, so the approval goes.
+export function notStartedBody(marker, run, edits = [], trace = null) {
+  return parkedBody("The run did not start: the session ended before the pipeline's Setup, so no stage ran and nothing was changed.", marker, run, edits, trace);
+}
+
+export function stoppedBeforeLockBody(marker, run, edits = [], trace = null) {
+  return parkedBody('The run stopped before taking the lock: the session ran Setup and ended without a lock, a comment or a recorded reason, so nothing was changed.', marker, run, edits, trace);
+}
+
+// The label edits that park an issue whose session never started, or stopped before the lock. The
+// session used no approval, so pipeline-go stays, with one exception: an earlier run's lock still
+// on the issue. The sweep starts a stale lock again, and pipeline-go lets an issue through
+// needs-decision (eligibility.mjs), so with both left on every sweep would start the issue and
+// every failed start would post a comment. The lock is not this session's to remove, so the
+// approval goes.
 export function notStartedEdits(labels) {
   const edits = [['--add-label', 'needs-decision']];
   if (labels.includes('pipeline-working') && labels.includes('pipeline-go')) edits.push(['--remove-label', 'pipeline-go']);

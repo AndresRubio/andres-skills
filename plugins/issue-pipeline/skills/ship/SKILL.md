@@ -67,7 +67,7 @@ KEY, NUMBER, REPO, REPO_ROOT (the main checkout), BRANCH, WT (the worktree), BAS
 
 ## Stop procedure
 
-Use this whenever a stage says "stop procedure".
+Use this whenever a stage says "stop procedure". A stage's "stop before the lock (`<code>`)" is different: it changes nothing on the tracker, and in automatic mode you first run `node "$PIPELINE" stopped --run-dir "$RUN_DIR" --reason <code>`, so the workflow's end-of-run check knows the stop was meant. That check parks the issue of a session that stopped before the lock without a code, hard rule 7's failures included, so record a code only where a stage gives one.
 
 1. **Never discard work.**
    - If a worktree exists (WT and BASE_SHA are set; in fix mode, from step 8 on) and BRANCH has been pushed, first run, in WT, `node "$PIPELINE" run-record --run-dir "$RUN_DIR" --out "docs/pipeline/$KEY/run.json" --key "$KEY" --kind <ship or fix> --lane "$LANE" --mode "$MODE" --base "$BASE_SHA" --stopped-at <N>`, and add `--grade-file "$RUN_DIR/grade.json"` in a ship run or `--verdict-file "$RUN_DIR/verdict.json"` in fix mode (a missing file records null). `<N>` is the stage number, or `fix` in fix mode. If `run-record` exits non-zero, say so in the final summary and carry on with the commit and push without it. Then, in a ship run, commit run.json together with any changes outside `docs/pipeline/` as `wip(pipeline): <KEY> stopped at stage <N>` (with the trailer) and push: `git push origin "$BRANCH"`. In fix mode, make that commit and push only if this run changed files outside `docs/pipeline/`, whether uncommitted or in commits since FIX_BASE; otherwise leave run.json uncommitted.
