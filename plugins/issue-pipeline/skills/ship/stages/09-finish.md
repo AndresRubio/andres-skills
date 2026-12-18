@@ -21,7 +21,8 @@ BRANCH, BASE_REF, NUMBER, KEY, REPO, spec.md, evidence.md, `$RUN_DIR/issue.json`
    8. **Diff risk:** the lines from evidence.md's Diff risk section, or "None."
    9. **Evidence:** the Commands table. Each screenshot as `![<what>](https://github.com/<REPO>/blob/<SHA>/docs/pipeline/<KEY>/screenshots/<file>?raw=true)` (SHA, not the branch, so the link survives a merge), or the "Visual check needed" line.
    10. **Self-review:** finding counts per axis and severity, Known issues, and a one-line confession summary.
-   11. "Pipeline files: `docs/pipeline/<KEY>/`"
+   11. **Rulings** (only when stage 6 took the TASKS > 3 path): from the "## SDD ledger" section of progress.md, every line containing `Ruling:` and every `minor (deferred)` line, one line each, or "None." The build made these decisions without stopping, and this list is where the owner reads them.
+   12. "Pipeline files: `docs/pipeline/<KEY>/`"
 4. The title is the issue title followed by ` (#<NUMBER>)`, written to `$RUN_DIR/pr-title.txt` with the file-writing tool; that file is what `tracker:create-pr` gets.
 5. Labels: `needs-local` if the issue has it, otherwise none.
 6. Tick stage 9 in progress.md but don't commit it: a commit now would re-run the PR's checks. A later fix run commits it along with its own changes.

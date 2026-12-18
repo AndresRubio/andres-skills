@@ -132,6 +132,8 @@ test('the pipeline stops win over the rulings subagent-driven-development makes 
 test('a merge conflict cannot lose earlier fixes, and an unclear one is aborted before the stop procedure commits', () => {
   const conflict = read('stages/fix.md').match(/^ {3}2\. \*\*A conflict\*\*.*$/m)?.[0] ?? '';
   assert.match(conflict, /first commit what item 1 changed[^\n]*Then `git merge "origin\/<baseRefName>"`/);
+  // A run that exists only for the conflict has nothing to commit, and that is not a failure.
+  assert.match(conflict, /item 1 changed outside `docs\/pipeline\/`, if it changed anything/);
   assert.match(conflict, /Stage only the files that had conflicts, by name, never with `git add -A`/);
   assert.match(conflict, /run `git merge --abort` first[^\n]*then run the stop procedure/i);
   // The fixes are committed by then, so the stop procedure has to count commits as well.
@@ -384,6 +386,18 @@ test('Phase 2a: stage 8 runs diff-risk and classifies skip markers as Critical c
 test('Phase 2a: stage 9 writes intent and diff risk into the PR body', () => {
   const finish = read('stages/09-finish.md');
   for (const s of ['How it works', 'Alternatives rejected', 'Diff risk']) assert.match(finish, new RegExp(s), s);
+});
+
+test('stage 9 puts the rulings subagent-driven-development made without stopping into the PR body', () => {
+  const step3 = read('stages/09-finish.md').match(/^3\. Write the PR body[\s\S]*?(?=^4\. )/m)?.[0] ?? '';
+  const rulings = step3.match(/^ {3}\d+\. \*\*Rulings\*\*.*$/m)?.[0] ?? '';
+  assert.match(rulings, /TASKS > 3/);
+  assert.match(rulings, /SDD ledger/);
+  assert.match(rulings, /`Ruling:`/);
+  assert.match(rulings, /`minor \(deferred\)`/);
+  assert.match(rulings, /"None\."/);
+  // The pipeline-files pointer stays the last item.
+  assert.match(step3, /\*\*Rulings\*\*[\s\S]*Pipeline files: `docs\/pipeline\/<KEY>\/`/);
 });
 
 test('Phase 2a: stage 10 tells the owner about pipeline-ready, not a Phase 2 merge gate', () => {
