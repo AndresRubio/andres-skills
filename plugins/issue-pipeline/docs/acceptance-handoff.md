@@ -533,7 +533,7 @@ Built on the branch `feat/review-loop-cap` on 2026-12-18, following `2026-12-18-
 
 The suite has 776 tests and `npm run check` passes. Not yet run in Actions.
 
-Three things are unproven until a sandbox runs it: that the reviewer uses the history the way its new step says, that the fix session runs `fix-runs` and obeys it, and that a reply after the cap starts a fix run that applies it. The cheapest proof of the cap is `"maxFixRounds": 1` in a sandbox's `pipeline.json` and a pull request whose review ends `revision-needed` on two heads. A fix run started by `pipeline-fix` still stops before the lock in Actions (the 0.3.11 trial above), so until that is solved the second head has to be pushed by hand.
+Three things are unproven until a sandbox runs it: that the reviewer uses the history the way step 5 of its procedure now says, that the fix session runs `fix-runs` and obeys it, and that a reply after the cap starts a fix run that applies it. The cheapest proof of the cap is `"maxFixRounds": 1` in a sandbox's `pipeline.json` and a pull request whose review ends `revision-needed` on two heads. A fix run started by `pipeline-fix` still stops before the lock in Actions (the 0.3.11 trial above), so until that is solved the second head has to be pushed by hand.
 
 Re-review of only the new diff was left out. It changes what an `accepted` verdict covers, so it is the owner's call, and the amendment lists what it would need. Also left out: the reviewer does not read the owner's replies, so a finding the owner wants left as it is comes back at the next head, after the cap and after a `human-decision-needed` verdict alike. The amendment says what a waiver that code checks would need.
 

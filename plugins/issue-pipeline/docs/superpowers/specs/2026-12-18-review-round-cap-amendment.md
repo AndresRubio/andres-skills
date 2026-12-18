@@ -175,9 +175,10 @@ The gate could also refuse a fix for red CI or a conflict before a run is paid f
 
 1. A pull request against `main`. The owner reviews and merges it.
 2. Version 0.3.11 has no tag yet: the handoff notes hold it back until a fix run started by `pipeline-fix` has worked in Actions. If this merges before that tag exists, the next tag is `issue-pipeline--v0.3.12` and carries both versions' changes.
-3. On a sandbox, the cheapest proof of the cap is `"maxFixRounds": 1` in its `pipeline.json` and the seeded pull request whose review ends `revision-needed` (fixture 13): the first verdict gets a fix run, and a second `revision-needed` verdict should end in `needs-decision` with the findings and no `pipeline-fix` label. The 0.3.11 trial left a fix run that stops before the lock in Actions (`docs/acceptance-handoff.md`). Until that is solved, the second head has to be pushed to the branch by hand.
+3. A repository adds `maxFixRounds` to its `pipeline.json` only once its workflows pin 0.3.12 or later. An older plugin rejects a field it does not know, so its config would fail to load. For the same reason, a revert of this change needs that line removed from every repository that has set it.
+4. On a sandbox, the cheapest proof of the cap is `"maxFixRounds": 1` in its `pipeline.json` and the seeded pull request whose review ends `revision-needed` (fixture 13): the first verdict gets a fix run, and a second `revision-needed` verdict should end in `needs-decision` with the findings and no `pipeline-fix` label. The 0.3.11 trial left a fix run that stops before the lock in Actions (`docs/acceptance-handoff.md`). Until that is solved, the second head has to be pushed to the branch by hand.
 
-Three things are unproven until then: that the reviewer uses the history the way the new step says, that the fix session runs `fix-runs` and obeys it, and that a reply after the cap starts a fix run that applies it.
+Three things are unproven until then: that the reviewer uses the history the way step 5 of its procedure now says, that the fix session runs `fix-runs` and obeys it, and that a reply after the cap starts a fix run that applies it.
 
 ## Calls made in this design
 
