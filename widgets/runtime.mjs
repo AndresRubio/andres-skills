@@ -1,6 +1,7 @@
 // A stand-in for the Claude app's widget runtime, for the widgets' tests. It runs a
-// widget.js as the app would, with the names the app provides, and records what the
-// widget draws instead of drawing it:
+// widget.js with a stand-in for each runtime name the widgets here call, taken from
+// their code rather than from the app, and records what the widget draws instead of
+// drawing it:
 //   texts     every string passed to Text()
 //   links     every url passed to openUrl()
 //   problems  a NaN, infinite or negative number passed to a Modifier or a text style
@@ -40,7 +41,7 @@ export function loadWidget(widgetPath, stored) {
       if (name.startsWith("Modifier.")) badNumbers(name, args, problems);
       if (name === "Text") { texts.push(args[0]); badNumbers("Text style", [args[2] ?? {}], problems); }
       if (name === "openUrl") links.push(args[0]);
-      // The app calls a lazy list's row function as rows come into view; here every row is drawn.
+      // A lazy list may draw only the rows in view; here every row is drawn.
       if (name === "itemsIndexed") { const [list, opts, row] = args; list.forEach((x, i) => { opts?.key?.(i, x); row(i, x); }); }
       return node(`${name}()`);
     },
@@ -53,7 +54,11 @@ export function loadWidget(widgetPath, stored) {
       if (NODE_ONLY.has(key)) throw new ReferenceError(`${key} is not defined`);
       return key === "widget" ? widget : key === "storage" ? storage : typeof key === "symbol" ? undefined : node(key);
     },
-    set: (_, key, value) => { if (key === "widget") widget = value; return true; },
+    set(_, key, value) {
+      if (key !== "widget") throw new TypeError(`a widget may not assign the runtime name ${key}`);
+      widget = value;
+      return true;
+    },
   });
   // widget.js is a script that assigns the global `widget`, so it runs in sloppy mode
   // inside `with`, which is how the runtime names above reach it.

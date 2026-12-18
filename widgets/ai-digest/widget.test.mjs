@@ -68,7 +68,7 @@ test("every size, view and state of the data draws without an error or a bad num
 
 test("the large size shows the sample run and its mail", async () => {
   const { texts } = await draw(sample, { size: "large", width: 350, height: 400 });
-  for (const words of ["28 stories", "+2 updates · today", "7 of 11 topics", "6 mails · 6 unread", "Stories per run"]) assert.ok(texts.includes(words), `no "${words}" in ${JSON.stringify(texts)}`);
+  for (const words of ["28 stories", "+2 updates · today", `${sample.topics.length} of 11 topics`, "6 mails · 6 unread", "Stories per run"]) assert.ok(texts.includes(words), `no "${words}" in ${JSON.stringify(texts)}`);
   for (const mail of sample.mails) assert.ok(texts.includes(mail.subject), `no row for "${mail.subject}"`);
 });
 
@@ -76,7 +76,8 @@ test("a tap on a mail shows its summary, a tap on the head shows the stories by 
   const mail = sample.mails[2];
   const opened = await draw(sample, { size: "large", width: 350, height: 400, state: { open: { large: { id: mail.id } } } });
   assert.ok(opened.texts.includes(mail.from));
-  assert.ok(opened.texts.some(t => mail.summary.startsWith(t)), "the summary's first sentence is missing");
+  // The reading view draws a summary one sentence per row.
+  for (const sentence of mail.summary.split(/(?<=[.;!?])\s+/)) assert.ok(opened.texts.includes(sentence), `no row for "${sentence}"`);
   const stories = await draw(sample, { size: "tall", width: 180, height: 360, state: { open: { tall: { today: true } } } });
   for (const topic of ["Agents", "Model releases", "Tools and developer experience"]) assert.ok(stories.texts.includes(topic), `no "${topic}" heading`);
 });
@@ -88,7 +89,8 @@ test("the data shows its age once two weekday runs are missed", async () => {
   assert.ok(tuesday.texts.includes("5 days old"));
 });
 
-// The widget turns a link it doesn't trust into null, which opens nothing.
+// The widget turns a link it doesn't trust into null. What the app does with a null link
+// is not tested here; this test skips them.
 test("links go only to the hosts widget.json names, whatever the data holds", async () => {
   const strays = [], seen = new Set();
   for (const [label, data] of Object.entries(DATA)) {
@@ -112,5 +114,5 @@ test("the sample has the keys the widget reads and fits the refresh task's size 
   const { widget } = loadWidget(WIDGET, null);
   const read = Object.keys(widget.initialState).filter(key => key !== "view" && key !== "open");
   assert.deepEqual(Object.keys(sample).sort(), read.sort());
-  assert.ok(Buffer.byteLength(JSON.stringify(sample)) < 16000);
+  assert.ok(readFileSync(here("data.sample.json")).length < 16000);
 });
