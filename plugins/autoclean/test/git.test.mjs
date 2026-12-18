@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  GitError, git, defaultBase, createWorktree, removeWorktree, trackedFiles, blobHash, head, stageAll, resetHard,
+  GitError, git, defaultBase, createWorktree, removeWorktree, trackedFiles, blobHash, head, stageAll, stageTracked, resetHard,
   stagedFiles, unstagedPaths, restoreFromIndex, commit, rebuild, showCommit,
 } from '../skills/autoclean/scripts/lib/git.mjs';
 import { autocleanHome } from '../skills/autoclean/scripts/lib/state.mjs';
@@ -198,6 +198,17 @@ test('head, stageAll, stagedFiles and resetHard', () => {
   assert.equal(head(dir), first);
   assert.equal(read(dir, 'a.txt'), 'a\n');
   assert.ok(fs.existsSync(path.join(dir, 'b.txt')));
+});
+
+test('stageTracked stages edits and deletions of tracked files and leaves new files alone', () => {
+  const dir = tempRepo({ 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n' });
+  write(dir, 'a.txt', 'a2\n');
+  fs.rmSync(path.join(dir, 'b.txt'));
+  write(dir, 'artifact.log', 'left by a check run\n');
+  write(dir, 'new/d.txt', 'd\n');
+  stageTracked(dir);
+  assert.deepEqual(stagedFiles(dir).sort(), ['a.txt', 'b.txt']);
+  assert.deepEqual(unstagedPaths(dir).sort(), ['artifact.log', 'new/d.txt']);
 });
 
 test('stagedFiles lists both sides of a rename', () => {

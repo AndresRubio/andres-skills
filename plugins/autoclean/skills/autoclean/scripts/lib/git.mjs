@@ -113,6 +113,12 @@ export function stageAll(dir) {
   git(dir, 'add', '-A');
 }
 
+// Tracked changes and deletions only. New files stay out, so artifacts a check run leaves behind
+// in a repo with a weak .gitignore are never committed.
+export function stageTracked(dir) {
+  git(dir, 'add', '-u');
+}
+
 export function resetHard(dir, ref) {
   git(dir, 'reset', '--hard', ref);
 }
