@@ -507,6 +507,8 @@ Still open:
 | 07:41 | `pipeline-review` 50250182057 | `revision-needed` at head `28a19b1` on `claude-fable-5-2`, 27 turns in 237 seconds. Its one Important finding: the evidence lacks screenshots for three acceptance criteria. The reviewer drove the preview itself and saw the behaviour work | 2.44 dollars |
 | 07:46 | `pipeline-ship` 50250877042, started by `pipeline-fix` | ran Setup and ended as a success after 9 turns in 17 seconds, with no lock, no comment and no commit. The end-of-run check said `{"started":true}` and changed nothing | 0.13 dollars |
 | 10:03 | the same run again, in debug mode | the same 9 turns, the same silence | 0.17 dollars |
+| 10:27 | `pipeline-ship` 50276025931, after pull request 36 moved the workflows and `pipeline-fix` went on pull request 35 again | refused by claude-code-action before the session started: the workflow file in the pull request's merge commit no longer matched `main`. The new check parked issue 15 as a run that never started | none |
+| 10:28 | `pipeline-ship` 50276260863, started by an owner reply on issue 15 | the same 9 turns. The new check posted "The run stopped before taking the lock" with `needs-decision`, and the session log was kept | 0.14 dollars |
 
 What it settled:
 
@@ -516,14 +518,19 @@ What it settled:
 What it found:
 
 - A session that stops before the lock without saying why went unnoticed. The fix run left `pipeline-fix` on pull request 35 and a red `pipeline-review` check, and nothing would start it again. Debug mode does not show the session either: the action prints only its first and last message.
-- The cause is still unknown. Replaying fix mode's steps 1 to 6 by hand passed every check: the branch is a pipeline branch, the config is on, issue 15 is not locked, and the run guard allows every command. The same prompt run locally on the same merge commit, with the same three plugins and environment and a cap of 10 turns, went past the point where Actions stopped and was about to take the lock. So it is something in Actions. One guess, not confirmed: the token the session's `gh` gets cannot read `statusCheckRollup`, which fix mode's step 2 asks for, as `PIPELINE_TOKEN` could not in `pipeline-ready`. The Claude app itself has checks write and statuses read.
+- Replaying fix mode's steps 1 to 6 by hand passed every check, and the same prompt run locally went past the point where Actions stopped. The session log kept by run 50276260863 showed the cause: fix mode's step 2 asks `gh pr view` for `statusCheckRollup`, and with the token claude-code-action gives the session GitHub answers "GraphQL: Resource not accessible by integration". The session then stopped under hard rule 7. The Claude app's listing has checks write and statuses read, but that token cannot make this read. The ready checks amendment had left this as a risk for the first private fix run.
+- Changing a pipeline workflow on `main` blocks fix runs started by the `pipeline-fix` label on pull requests already open. claude-code-action requires the workflow file in the pull request's merge commit to match the default branch, and GitHub had not rebuilt pull request 35's merge commit more than 6 minutes after the merge. A run started by an owner reply on the issue is an issue event, runs the workflow from `main`, and is not affected.
 
 What changed on `main` after it, in 0.3.11 still:
 
 - Every stop before the lock that a stage makes on purpose now carries a reason code, and in automatic mode the session records it with `pipeline.mjs stopped`. The end-of-run check parks the issue of a session that stopped before the lock without one, with a `blocked` comment that names its last tools, and `needs-decision`.
 - On a private repository the ship job keeps the session's own log, `claude-execution-output.json`, as an artifact for 7 days. A public repository does not, because its artifacts are public too.
+- Those two went in with pull request 24 of this repository, merged as `30fa5c5`. Pull request 36 of the private sandbox regenerated its workflows from them, merged as `738135c`.
+- Fix mode reads its pull request with the checks through `pipeline.mjs pr`, which uses `ISSUE_PIPELINE_CHECKS_TOKEN`. `pipeline-ship` sets it to `github.token` on the Claude step and gains `checks: read` and `statuses: read`, as `pipeline-ready` did in 0.3.10. Design in `docs/superpowers/specs/2026-12-18-fix-checks-token-amendment.md`.
 
-Next: move the sandbox's workflows to the new templates and add `pipeline-fix` to pull request 35 again, then read the artifact. Tag `issue-pipeline--v0.3.11` only once a fix run started by `pipeline-fix` has worked in Actions.
+The trial's spend so far is 7.56 dollars.
+
+Next, each at the owner's word: merge the checks token change, regenerate the private sandbox's workflows again, and start a fix run on pull request 35 with an owner reply on issue 15. Tag `issue-pipeline--v0.3.11` only once a fix run has worked in Actions. Then check that a fix run started by the `pipeline-fix` label works too, on a pull request opened after the last workflow change.
 
 ## Version 0.3.12
 

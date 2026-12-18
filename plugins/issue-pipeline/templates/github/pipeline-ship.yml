@@ -19,6 +19,9 @@ permissions:
   issues: write
   pull-requests: write
   id-token: write
+  # For fix mode's read of a pull request's checks, the one read the session's own token cannot make.
+  checks: read
+  statuses: read
 
 jobs:
   # Routing is cheap and has no concurrency group, so no-op events never queue behind (or cancel) a real run.
@@ -93,6 +96,10 @@ jobs:
           ISSUE_PIPELINE_GUARD: '1'
           CI: 'true'
           ISSUE_PIPELINE_HOME: ${{ runner.temp }}/issue-pipeline
+          # The token claude-code-action gives the session cannot read a pull request's checks on a
+          # private repository. Fix mode reads them through the pipeline CLI with this one instead,
+          # which can do nothing the session's own token cannot.
+          ISSUE_PIPELINE_CHECKS_TOKEN: ${{ github.token }}
           # claude-code-action ends the run at the session's first result message, and a session that
           # leaves a subagent or a command in the background ends its turn to wait for it. With this
           # on, the Bash and subagent tools lose run_in_background. The tools that schedule or watch

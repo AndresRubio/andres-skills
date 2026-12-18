@@ -572,6 +572,14 @@ test('the GitHub tracker adds labels to an issue other than NUMBER when told to'
   assert.match(section(read('trackers/github.md'), 'add-labels'), /gh issue edit "<issue>" --repo "\$REPO" --add-label/);
 });
 
+test('fix mode reads the pull request with its checks through the pr command, never with its own gh pr view', () => {
+  const fix = read('stages/fix.md');
+  const step2 = fix.match(/^2\. .*$/m)?.[0] ?? '';
+  assert.match(step2, /^2\. `node "\$PIPELINE" pr <PR> --repo "\$REPO" > "\$RUN_DIR\/pr\.json"`/);
+  assert.match(step2, /ISSUE_PIPELINE_CHECKS_TOKEN/);
+  assert.doesNotMatch(fix, /gh pr view[^`]*statusCheckRollup/);
+});
+
 // 2026-12-18-review-round-cap-amendment.md: the review loop converges.
 
 test('fix mode applies the owner\'s reply after the round cap, and fixes every case of a finding that names a pattern', () => {
