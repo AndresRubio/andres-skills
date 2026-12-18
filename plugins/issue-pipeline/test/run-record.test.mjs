@@ -29,7 +29,8 @@ test('STAGE_POLICY follows the Model policy table in SKILL.md', () => {
     rows.push(l.split('|').slice(1, -1).map((c) => c.trim()));
   }
   // A keyword in a row's first cell names the stages that row governs. Stages 1, 9 and fix have no row.
-  const byKeyword = { lock: [0], research: [2], grade: [3, 4, 5], implementers: [6, 7], review: [8], labels: [10] };
+  // `conflict` is here because fix mode resolves conflicts itself, so a row may not give them another model.
+  const byKeyword = { conflict: ['fix'], lock: [0], research: [2], grade: [3, 4, 5], implementers: [6, 7], review: [8], labels: [10] };
   const mapped = new Set();
   assert.ok(rows.length > 0);
   for (const [work, model, effort] of rows) {
@@ -45,12 +46,20 @@ test('STAGE_POLICY follows the Model policy table in SKILL.md', () => {
   for (const stage of ['1', '9', 'fix']) assert.deepEqual(STAGE_POLICY[stage], { model: 'session', effort: 'session' });
 });
 
+test('a plan of 3 tasks or fewer, which the main session builds, is marked as SKILL.md says', () => {
+  const stages = readFileSync(new URL('../skills/ship/SKILL.md', import.meta.url), 'utf8').split('## Stages')[1];
+  const flags = stages.match(/stage 6 does when TASKS ≤ 3[^\n]*?`(--model \S+ --effort \S+)`/)?.[1].split(' ') ?? [];
+  const r = runCli(['stage-mark', '--run-dir', tempDir(), '--stage', '6', ...flags]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual([r.json().model, r.json().effort], ['session', 'session']);
+});
+
 test('stageMark treats an empty --model or --effort as absent, and starts a fresh line after a torn one', () => {
   const runDir = tempDir('run-');
   assert.deepEqual(stageMark(runDir, { stage: '2', model: '', effort: '', now: new Date('2026-10-20T10:00:00Z') }), { stage: '2', at: '2026-10-20T10:00:00Z', model: 'sonnet', effort: 'medium' });
   const r = runCli(['stage-mark', '--run-dir', runDir, '--stage', '3', '--model', '', '--effort', '', '--now', '2026-10-20T10:01:00Z']);
   assert.equal(r.code, 0, r.stderr);
-  assert.deepEqual([r.json().model, r.json().effort], ['strongest', 'high']);
+  assert.deepEqual([r.json().model, r.json().effort], ['session', 'session']);
   appendFileSync(path.join(runDir, 'stages.jsonl'), '{"stage":"4","at":"2026-10-2');
   stageMark(runDir, { stage: '5', now: new Date('2026-10-20T10:05:00Z') });
   assert.deepEqual(readStages(runDir).map((e) => e.stage), ['2', '3', '5']);
@@ -499,7 +508,7 @@ test('buildRun records the models that had no price and a run.json entry keeps t
 
 test('buildRun never finishes before its last stage mark, so startedAt does not exceed finishedAt', () => {
   const base = { key: '1', runId: 'r', lane: 'github', mode: 'auto', kind: 'ship', pluginVersion: '0.3.0', sessionEffort: 'default', usage: null, fixRunsBefore: 0, size: { files: 0, lines: 0, testFiles: 0 } };
-  const stages = [{ stage: '0', at: '2026-10-20T10:00:00Z', model: 'haiku', effort: 'low' }, { stage: '3', at: '2026-10-20T11:00:00Z', model: 'strongest', effort: 'high' }];
+  const stages = [{ stage: '0', at: '2026-10-20T10:00:00Z', model: 'haiku', effort: 'low' }, { stage: '3', at: '2026-10-20T11:00:00Z', model: 'session', effort: 'session' }];
   const run = buildRun({ ...base, stages, now: new Date('2026-10-20T10:30:00Z') });
   assert.equal(run.finishedAt, '2026-10-20T11:00:00Z');
   assert.ok(Date.parse(run.startedAt) <= Date.parse(run.finishedAt));

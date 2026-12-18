@@ -2,6 +2,8 @@
 
 Amendment to `2026-09-24-issue-pipeline-design.md`. Status: D21 accepted. A, C, D, F, G and H applied on 2026-10-26 (prose and templates, see the disposition at the end). B, E and I wait for Phase 2b.
 
+**Changed in 0.3.11.** Stages 3 to 5 run on the session's model, and the workflows limit a run with `--max-budget-usd`, not `--max-turns`. Where this amendment says otherwise, the design spec and `skills/ship/` win.
+
 **Source.** Andrea Eskailet, "Tus tokens de Claude Code se van así (y cómo pararlo)" (youtube.com/watch?v=TZ1Uh4MZXsk), measured over 25,000+ Claude Code responses from her own sessions. The numbers are hers, not ours; `metrics` (D19) will tell us how far they hold for pipeline runs.
 
 | Leak | Her measurement | What the pipeline does today |

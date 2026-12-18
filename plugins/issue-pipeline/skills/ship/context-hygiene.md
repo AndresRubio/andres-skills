@@ -6,4 +6,4 @@ Every step re-reads the whole conversation, so keep it small. Read this file at 
 - A subagent returns a summary of at most 30 lines and the paths it wrote. It never returns raw command output.
 - In interactive mode, after stage 5 (plan committed and pushed) and after stage 9 (PR open), say so and recommend `/clear` followed by `/issue-pipeline:ship <KEY>`. Stage 1 step 2 already resumes from `progress.md`. Use `/compact` only at a stage boundary, never inside a build task.
 - An interactive stop that waits for the user (needs-decision, the finish menu, "do the screenshots look right") is a pause. If the answer will not come within the hour, end the session. The stop procedure has already written `progress.md`, so the next session resumes from it for the cost of the backpack and a few lines instead of the whole context.
-- Headless lanes never idle. `--max-turns` and `timeout-minutes` stay in place, and the 30-minute sweep starts a fresh run instead of waking an old one.
+- Headless lanes never idle. `--max-budget-usd` and `timeout-minutes` stay in place, and the 30-minute sweep starts a fresh run instead of waking an old one.

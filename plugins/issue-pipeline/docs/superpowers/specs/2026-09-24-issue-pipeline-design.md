@@ -64,11 +64,11 @@ The pipeline is mostly glue: 8 of the 11 stages call a skill that is already ins
 | Research | `mattpocock-skills:research` | Run as a subagent; writes `research.md` |
 | Spec | mattpocock `to-spec` **template** | Copied (MIT, with attribution): `to-spec` has `disable-model-invocation: true`, so another skill can't call it |
 | Plan | `superpowers:writing-plans` | Execution mode chosen automatically; plan path overridden |
-| Build | `superpowers:subagent-driven-development`, `superpowers:test-driven-development`, `mattpocock-skills:diagnosing-bugs` | Its human stops are replaced by the stop rules in §5.4 |
+| Build | `superpowers:subagent-driven-development`, `superpowers:test-driven-development`, `mattpocock-skills:diagnosing-bugs` | Its human stops are replaced by the stop rules in §5.4, which also win over the rulings superpowers 7.1.0 makes by itself |
 | Verify | `superpowers:verification-before-completion` | Evidence goes into `evidence.md` |
 | Self-review | `mattpocock-skills:code-review` (two axes), `confession-box` | Base SHA and spec path passed explicitly |
 | Finish | `superpowers:finishing-a-development-branch` | In automatic mode its menu is replaced by a fixed rule: always push and open a PR |
-| Conflict fix | `mattpocock-skills:resolving-merge-conflicts` | Used as is |
+| Conflict fix | none | The steps are written in `stages/fix.md`; mattpocock-skills 1.3.2 has no conflict skill |
 
 New in `issue-pipeline`: the orchestrator, the resolve/lock stage, the grading stage, the report stage, the tracker adapters, the three GitHub workflows (`pipeline-ship`, `pipeline-review`, `pipeline-ready`), the `hydrate` and `metrics` commands and the per-repo config.
 
@@ -207,10 +207,10 @@ Every stage reads its inputs from files and writes its outputs to files under `d
 | 6 | Build | A plan of 3 tasks or fewer: one agent, test-first. More than 3: `subagent-driven-development`. Bug issues start with `diagnosing-bugs` | Commits + `progress.md` (ledger copied after each task) | Stops per §5.4 | Asks you |
 | 7 | Verify | Fresh typecheck, tests and build. If the diff touches rendered UI or data: start `preview` on a free port and capture screenshots (locally in the browser; in cloud, headless). If a cloud run can't capture them, the PR is flagged "visual check needed" | `evidence.md` (commands, results, screenshots) | Red after 2 fix attempts: stop | Same |
 | 8 | Self-review | `code-review` against the base SHA on two axes (standards; spec acceptance criteria), plus `confession-box`. Critical or Important findings get up to 2 fix rounds | Review section in `evidence.md` | Still Critical: stop | Same |
-| 9 | Finish | Commit (lane identity plus trailer), push the branch, `gh pr create`. The PR body holds the spec summary, assumptions, departures from the spec, evidence, review and confession. A `needs-local` issue's PR also gets the `needs-local` label. **Never merges** | PR | Always push and open a PR | `finishing-a-development-branch` menu |
+| 9 | Finish | Commit (lane identity plus trailer), push the branch, `gh pr create`. The PR body holds the spec summary, assumptions, departures from the spec, evidence, review and confession, and for a plan of more than 3 tasks the rulings and deferred minors from the SDD ledger. A `needs-local` issue's PR also gets the `needs-local` label. **Never merges** | PR | Always push and open a PR | `finishing-a-development-branch` menu |
 | 10 | Report | Tracker comment with the PR link, summary and assumptions; write `run.json` (§7.5, Phase 2b); release the lock | `report` comment, `run.json` | — | Same |
 
-**Fix mode.** `/ship <PR> --fix` re-enters at stage 6, using the committed `spec.md`, `plan.md` and `progress.md`. It is used for red CI, a "revision needed" verdict from `pipeline-review`, merge conflicts (`resolving-merge-conflicts`) and PR review comments. It needs no tracker access, because everything it needs is on the branch and the PR.
+**Fix mode.** `/ship <PR> --fix` re-enters at stage 6, using the committed `spec.md`, `plan.md` and `progress.md`. It is used for red CI, a "revision needed" verdict from `pipeline-review`, merge conflicts (resolved as `stages/fix.md` says) and PR review comments. It needs no tracker access, because everything it needs is on the branch and the PR.
 - A fix run reads the latest `verdict` comment first (§7.4). Its unambiguous findings are the work list, each with file, line and correction. Review comments from trusted humans come next, then red checks, then conflicts, in the order fix.md already defines.
 - A PR gets at most 2 fix runs, counted by the pipeline's marked comments on it. After that the issue goes to `needs-decision`. A "human decision needed" verdict never starts a fix run and never counts as one.
 - A PR labelled `needs-local` is fixed only by the local runner.
@@ -269,6 +269,7 @@ Nothing is asked of you, so there's no `needs-decision`, and no tracker link is 
 | Conflicts between the plan and its constraints found before starting | SDD pre-flight | `needs-decision` listing the conflicts |
 | A review finding contradicts the plan | SDD "ask human partner which governs" | `needs-decision` (the plan does **not** win automatically) |
 | Still stuck after 5 fix rounds | SDD circuit breaker | `needs-decision` with the blocker |
+| A serious finding remains after the final review's one fix wave | SDD final review | `needs-decision` with the finding |
 | Baseline tests fail | using-git-worktrees | `needs-decision` ("base is red") |
 | Integration choice | finishing-a-development-branch | Always push and open a PR |
 | Worktree consent | using-git-worktrees | Pre-declared: always a worktree, outside the repo |
@@ -277,9 +278,13 @@ Nothing is asked of you, so there's no `needs-decision`, and no tracker link is 
 ### 5.5 Model policy
 
 This follows the global CLAUDE.md tiers:
-- **haiku:** tracker queries, label operations, resolve and lock.
-- **sonnet:** research, implementer subagents, evidence write-up.
-- **Strongest available (opus, or fable):** grade, spec, plan, final review, the `pipeline-review` gate, conflict resolution.
+
+| Model | Work |
+|---|---|
+| haiku | Tracker queries, label operations, resolve and lock |
+| sonnet | Research, implementer subagents, evidence write-up |
+| The session's own | Grade, spec and plan (stages 3 to 5), which the main session does itself on whatever model and effort the run started with. `run.json` records `session`, not a model. Conflict resolution in fix mode runs on it too |
+| Strongest available (opus, or fable) | Final review and the `pipeline-review` gate |
 
 Every subagent dispatch names its model explicitly.
 
@@ -331,9 +336,10 @@ An issue is eligible when all of these hold:
 ### 6.2 Lane specifics
 
 **GitHub (`pipeline-ship.yml`):**
-- `anthropics/claude-code-action` with `plugin_marketplaces` and `plugins` pinned to a tag, and `include_comments_by_actor` set to the owner.
+- `anthropics/claude-code-action`, pinned to a commit. The workflow doesn't filter comments: the skill does, by each comment's `trusted` field (the author is an owner, member or collaborator). The job fetches its plugins outside the workspace and loads each with `--plugin-dir=<path>`: `issue-pipeline` at its release tag, and `superpowers` and `mattpocock-skills`, whose skills the stages call, each at a commit. The `=` matters, because the action keeps only the last value of a `--plugin-dir` repeated with a space.
+- `superpowers` adds a `SessionStart` text that asks for its skills, such as brainstorming, before any action. `SKILL.md` says that the stages decide instead, since nobody can answer a question in a headless run.
 - `if:` guards require a trusted issue author and a trusted comment author.
-- `concurrency: ship-<issue>`, `timeout-minutes`, and `--max-turns` in `claude_args`.
+- `concurrency: ship-<issue>`, `timeout-minutes`, and `--max-budget-usd` in `claude_args`.
 - `--allowedTools` limited to what the stages need. `--disallowedTools` blocks pushing to the base branch, force-push, `gh pr merge`, and edits to `.github/workflows/**`.
 - The job gets the minimum permissions it needs.
 - Can't reach the Linear connector (the subscription token doesn't carry claude.ai connectors). It doesn't need to.
@@ -590,7 +596,7 @@ sequenceDiagram
 1. **Same issue:** prevented by the lock, the Actions concurrency group, the local task's skip-if-running behaviour, and lanes that never overlap. The manual lane never takes over a lock.
 2. **Separate copies:** every run has its own worktree or clone, its own `pipeline/<ID>` branch and its own `docs/pipeline/<ID>/` folder.
 3. **One `ready` at a time:** `pipeline-ready` labels one PR per repo per invocation, and you merge at your own pace. PRs that fall behind are updated and fully re-checked, which catches both textual and logical conflicts, and lose their `ready` label until they pass again.
-4. **Conflicts** get a fix run (`resolving-merge-conflicts`, then verify, then push). When the right resolution isn't clear: `needs-decision`.
+4. **Conflicts** get a fix run (resolve, then verify, then push). When the right resolution isn't clear: `needs-decision`.
 5. **Prevention:**
    - Sub-issues are chained with blocked-by.
    - `maxParallel` caps runs in progress, counted from the moment a run takes its lock (§8.1).

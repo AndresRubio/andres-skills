@@ -6,18 +6,19 @@ import { readJsonl, sessionFiles, usageFromTranscripts } from './usage.mjs';
 
 const S = Object.freeze({ model: 'session', effort: 'session' });
 // The Model policy table in skills/ship/SKILL.md, one row per stage. "session": the orchestrating
-// session does the stage itself. Stage 10 posts the report comment and clears labels, which the
-// table's "Tracker queries, labels" row covers. Fix mode marks its inline steps as `fix`; stages 7 and
-// 8 inside fix mode are marked on their own.
+// session does the stage itself, on whatever model and effort the run started with (stages 1, 3 to 5
+// and 9; the table's "Grade, spec, plan" row covers 3 to 5). Stage 10 posts the report
+// comment and clears labels, which the table's "Tracker queries, labels" row covers. Fix mode marks
+// its inline steps as `fix`; stages 7 and 8 inside fix mode are marked on their own.
 // The policy for a dispatch, not a measurement: `models` and `usd` come from the transcript, and
 // `effort` here is the table's value while `sessionEffort` is what the run was started with.
 export const STAGE_POLICY = Object.freeze({
   0: Object.freeze({ model: 'haiku', effort: 'low' }),
   1: S,
   2: Object.freeze({ model: 'sonnet', effort: 'medium' }),
-  3: Object.freeze({ model: 'strongest', effort: 'high' }),
-  4: Object.freeze({ model: 'strongest', effort: 'high' }),
-  5: Object.freeze({ model: 'strongest', effort: 'high' }),
+  3: S,
+  4: S,
+  5: S,
   6: Object.freeze({ model: 'sonnet', effort: 'medium' }),
   7: Object.freeze({ model: 'sonnet', effort: 'medium' }),
   8: Object.freeze({ model: 'strongest', effort: 'high' }),

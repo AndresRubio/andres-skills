@@ -61,7 +61,7 @@ jobs:
           # The agent loads the pinned clone above, so its skills, stages and hooks match the CLI it calls.
           claude_args: |
             --plugin-dir ${{ runner.temp }}/issue-pipeline-plugin/{{PLUGIN_SUBDIR}}
-            --model claude-fable-5-1
+            --model claude-fable-5-2
             --effort high
             --max-budget-usd 15
             --allowedTools "Bash,Read,Write,Glob,Grep"

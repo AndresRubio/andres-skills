@@ -52,6 +52,23 @@ function waitForExit(child, timeoutMs = 2000) {
   });
 }
 
+// A Chrome helper can write to the profile for a moment after the main process has exited, and then the
+// delete fails with ENOTEMPTY. rmSync's own maxRetries doesn't look for the new files, so the whole
+// delete is tried again. A profile that still can't go stays in the temp folder: the screenshot is
+// good, and failing here would lose it.
+async function removeProfile(dir, { timeoutMs = 5000, intervalMs = 100 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch {
+      if (Date.now() >= deadline) return;
+      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    }
+  }
+}
+
 // Polls `target` every intervalMs. Resolves as soon as the file exists, is non-empty,
 // and its size hasn't changed since the previous poll (i.e. Chrome has finished
 // writing it) — regardless of whether the Chrome process itself has exited. Rejects
@@ -148,6 +165,6 @@ export async function takeScreenshot(url, out, { width = 1280, height = 800, tim
       // already exited, or never started
     }
     await waitForExit(child);
-    rmSync(userDataDir, { recursive: true, force: true });
+    await removeProfile(userDataDir);
   }
 }

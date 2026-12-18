@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFileSync, writeFileSync, chmodSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { findChrome, screenshotArgs, takeScreenshot } from '../skills/ship/scripts/lib/chrome.mjs';
 import { tempDir } from './helpers/git.mjs';
@@ -118,4 +118,26 @@ test('takeScreenshot rejects when Chrome exits without writing the file', async 
     takeScreenshot('http://x/', out, { env: { ISSUE_PIPELINE_CHROME: fake }, timeoutMs: 10_000 }),
     /exited \(code 3\)/,
   );
+});
+
+test('takeScreenshot waits out a helper that still writes to the profile, and leaves no profile behind', async () => {
+  const dir = tempDir();
+  // The helper runs in its own process group, so killing Chrome's group misses it, as a dying helper can.
+  const fake = fakeChrome(dir, 'fake-late-writer.cjs', `
+    const fs = require('node:fs');
+    const { spawn } = require('node:child_process');
+    const value = (flag) => process.argv.find((a) => a.startsWith(flag)).slice(flag.length);
+    const profile = value('--user-data-dir=');
+    const late = \`const fs = require('node:fs'); const dir = process.argv[1] + '/Default'; const end = Date.now() + 900;
+      for (let n = 0; Date.now() < end; n++) { try { fs.writeFileSync(dir + '/' + n, 'x'); } catch {} }\`;
+    fs.mkdirSync(profile + '/Default');
+    spawn(process.execPath, ['-e', late, profile], { detached: true, stdio: 'ignore' }).unref();
+    fs.writeFileSync(\`${dir}/profile.txt\`, profile);
+    fs.writeFileSync(value('--screenshot='), 'png');
+    setInterval(() => {}, 1000);
+  `);
+  const out = path.join(dir, 'shot.png');
+  const r = await takeScreenshot('http://localhost/', out, { env: { ISSUE_PIPELINE_CHROME: fake } });
+  assert.equal(r.path, out);
+  assert.equal(existsSync(readFileSync(path.join(dir, 'profile.txt'), 'utf8')), false);
 });

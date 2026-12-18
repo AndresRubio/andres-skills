@@ -123,6 +123,29 @@ test('Setup says what a pushing command may contain, and stage 6 keeps the ledge
   assert.doesNotMatch(build, /"## SDD ledger", commit, and push/);
 });
 
+test('the pipeline stops win over the rulings subagent-driven-development makes by itself', () => {
+  const step3 = read('stages/06-build.md').match(/^3\. \*\*TASKS > 3:\*\*[\s\S]*?(?=^4\. )/m)?.[0] ?? '';
+  assert.match(step3, /stop rules win over the skill's own rulings/);
+  assert.doesNotMatch(step3, /Its questions for a human are handled/);
+});
+
+test('a merge conflict cannot lose earlier fixes, and an unclear one is aborted before the stop procedure commits', () => {
+  const conflict = read('stages/fix.md').match(/^ {3}2\. \*\*A conflict\*\*.*$/m)?.[0] ?? '';
+  assert.match(conflict, /first commit what item 1 changed[^\n]*Then `git merge "origin\/<baseRefName>"`/);
+  // A run that exists only for the conflict has nothing to commit, and that is not a failure.
+  assert.match(conflict, /item 1 changed outside `docs\/pipeline\/`, if it changed anything/);
+  assert.match(conflict, /Stage only the files that had conflicts, by name, never with `git add -A`/);
+  assert.match(conflict, /run `git merge --abort` first[^\n]*then run the stop procedure/i);
+  // The fixes are committed by then, so the stop procedure has to count commits as well.
+  assert.match(read('SKILL.md'), /only if this run changed files outside `docs\/pipeline\/`, whether uncommitted or in commits since FIX_BASE/);
+});
+
+test("a finding left after SDD's final review stops the run, and its ledger is saved before the workspace goes", () => {
+  const build = read('stages/06-build.md');
+  assert.match(build, /After its final whole-branch review, and before it deletes its workspace, copy the ledger once more/);
+  assert.match(build, /^\| SDD's final review: a load-bearing finding remains after its one fix wave \|/m);
+});
+
 test('stage 9 pushes as its own command and records the SHA in a separate one (16a fix)', () => {
   const step1 = read('stages/09-finish.md').match(/^1\. .*$/m)?.[0] ?? '';
   assert.match(step1, /push with `git push -u origin "\$BRANCH"` as its own command/);
@@ -363,6 +386,18 @@ test('Phase 2a: stage 8 runs diff-risk and classifies skip markers as Critical c
 test('Phase 2a: stage 9 writes intent and diff risk into the PR body', () => {
   const finish = read('stages/09-finish.md');
   for (const s of ['How it works', 'Alternatives rejected', 'Diff risk']) assert.match(finish, new RegExp(s), s);
+});
+
+test('stage 9 puts the rulings subagent-driven-development made without stopping into the PR body', () => {
+  const step3 = read('stages/09-finish.md').match(/^3\. Write the PR body[\s\S]*?(?=^4\. )/m)?.[0] ?? '';
+  const rulings = step3.match(/^ {3}\d+\. \*\*Rulings\*\*.*$/m)?.[0] ?? '';
+  assert.match(rulings, /TASKS > 3/);
+  assert.match(rulings, /SDD ledger/);
+  assert.match(rulings, /`Ruling:`/);
+  assert.match(rulings, /`minor \(deferred\)`/);
+  assert.match(rulings, /"None\."/);
+  // The pipeline-files pointer stays the last item.
+  assert.match(step3, /\*\*Rulings\*\*[\s\S]*Pipeline files: `docs\/pipeline\/<KEY>\/`/);
 });
 
 test('Phase 2a: stage 10 tells the owner about pipeline-ready, not a Phase 2 merge gate', () => {
