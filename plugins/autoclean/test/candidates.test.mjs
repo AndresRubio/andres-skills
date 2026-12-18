@@ -48,3 +48,15 @@ test('at equal confidence an import precedes a function', () => {
   const all = [cand({ kind: 'function', name: 'f' }), cand({ kind: 'import', name: 'i' })];
   assert.deepEqual(run(all).map((c) => c.kind), ['import', 'function']);
 });
+
+test('never selects files under docs, whatever the config says', () => {
+  const all = [cand({ file: 'docs/superpowers/x.py' }), cand({ file: 'src/b.py' })];
+  const out = run(all, { config: { testPaths: [], ignore: [] } });
+  assert.deepEqual(out.map((c) => c.file), ['src/b.py']);
+});
+
+test('keeps only the first candidate per key', () => {
+  const all = [cand({ name: 'read_only', line: 5 }), cand({ name: 'read_only', line: 9 }), cand({ name: 'other' })];
+  const out = run(all);
+  assert.deepEqual(out.map((c) => [c.name, c.line]), [['other', 1], ['read_only', 5]]);
+});

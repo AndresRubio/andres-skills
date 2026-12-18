@@ -104,6 +104,7 @@ Each report becomes a candidate with an id, kind, name, file, line, finder, conf
 
 Default exclusions (Claude's call, from a dry run on boe-agent on 2026-12-18, where vulture reported 307 items: 289 were in test files, which pytest fixtures and steps dominate, and most of the rest were route and error handlers registered by decorator; with both excluded, 6 remained):
 
+- A file under `docs/` is never a candidate, whatever the repo config says, since deleting docs is a non-goal. boe-agent keeps one-off Python scripts there as records of past work, and in a run of the finders on 2026-12-18 they took 6 of the first 10 slots.
 - A file under `testPaths` is never a candidate. Uses inside tests still count as uses, so a function only tests call stays. That is the cautious choice for a first version.
 - vulture ignores functions under common registering decorators: web routes and handlers, pytest fixtures, pytest-bdd steps and CLI commands. The list lives in the code and the repo config can add to it.
 - Targets named in `[project.scripts]` in `pyproject.toml`, and `bin`, `main` and `exports` in `package.json`, count as used. evals, forja, local-jev and longtail declare console scripts.
