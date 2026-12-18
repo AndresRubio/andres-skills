@@ -26,3 +26,21 @@ jobs:
         env:
           DISABLE_AUTOUPDATER: '1'
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
+
+  autoclean:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugins/autoclean
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Pinned to the version mods.yml uses: a new Claude Code release can change what
+      # `claude plugin validate` accepts. docs/mods.md says how to move it.
+      - run: npm install -g @anthropic-ai/claude-code@2.1.317
+      - run: npm run check
+        env:
+          DISABLE_AUTOUPDATER: '1'
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'

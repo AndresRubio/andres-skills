@@ -1,1 +1,1 @@
-Mods: every folder here except `issue-pipeline/` is a Claude Code mod. Before changing or adding one, read `docs/mods.md` at the repository root.
+Mods: every folder here with no `package.json` is a Claude Code mod. Folders with their own `package.json`, today `issue-pipeline/` and `autoclean/`, are not mods and check themselves with `npm run check`. Before changing or adding a mod, read `docs/mods.md` at the repository root. autoclean's work runs from `plugins/autoclean/`, and its design and plan are in `plugins/autoclean/docs/superpowers/`.

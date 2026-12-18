@@ -1,0 +1,174 @@
+# autoclean: dead-code removal for every repo
+
+Date: 2026-12-18. The owner approved the approach and the design as described in chat that day: dead code as the target, a local weekly run plus a by-hand command, up to about ten removals per repo, a fixer limited to test files with three tries, four single-property reviewers, at most one pull request per repo per run, never merging, and a trial on boe-agent and warhammer before the weekly run goes wide. After the builder check, the owner also chose to leave dependency removal out of this version. Everything under "Design" that the chat did not settle is marked as Claude's call and is open to change.
+
+## Why
+
+Uber's AutoClean post (<https://www.uber.com/us/en/blog/ai-code-cleanup/>, 2026-10-20) describes a system that turns stale feature flags into tested, reviewed diffs. It finds candidates from a system of record, lets an agent remove each one and follow it through callers and tests, fixes CI with narrowly scoped fixers, checks the green diff with one reviewer per correctness property, and only then asks a human.
+
+None of the owner's repos uses feature flags, so the same pipeline here goes after dead code: functions, classes, methods, variables, imports and files that nothing uses. Most of these repos were built quickly with agents, and the post notes that dead code makes agent sessions longer and more expensive, since the agent reads it too. The goal is less code for the owner and the agents to read.
+
+`automation-ideas.md` already lists three ideas from the post. Two are marked "Not done": one pass-or-fail reviewer per property, and a fixer that can only edit certain files. This builds both.
+
+## Goals
+
+- Remove code that nothing uses, in Python and JavaScript or TypeScript repos.
+- Every candidate comes from a finder tool. The agent may drop a candidate, with a reason, and never adds one.
+- A removal that fails the check or any reviewer never reaches the owner.
+- At most one pull request per repo per run, small enough to review in a few minutes.
+- Report the token cost of every run, per repo.
+
+## Non-goals
+
+- Feature flags, lint or style fixes, refactors, renames, dependency upgrades.
+- Removing declared dependencies. In a dry run on 2026-12-18 every dependency report checked on the trial repos was wrong: deptry flagged ruff, mypy and pytest-xdist, which run from the command line, and the opentelemetry packages, imported under another name; knip flagged the Capacitor packages warhammer's Android build needs. A removal also rewrites the lockfile, which needs the network and can upgrade other packages. Revisit after the trial.
+- Deleting docs, plans, specs or progress files.
+- Merging. The owner merges.
+- Repos the owner doesn't own and repos with no code.
+- Languages other than Python and JavaScript or TypeScript in this version.
+
+## Anti-goals
+
+These would make it a failure even if every run technically succeeds:
+
+- A pull request that changes what the program does.
+- A fixer that makes a failing test pass by changing production code, or a deleted test that covered behaviour still in the code. The post reports both.
+- Pull requests that cost more review time than they save, through false positives or large diffs.
+- An unattended run that spends without a limit.
+
+## Constraints
+
+- It runs on the owner's Mac: macOS with zsh, system Python 3.9 (so Python tools run through `uv` and `uvx`), Node 22, Claude Code 2.1.317, and `gh` logged in as AndresRubio.
+- A headless `claude -p` denies Bash and file writes unless `--allowedTools` names them (`plugins/issue-pipeline/docs/acceptance-handoff.md`, item 6).
+- It never pushes to a default branch, never force-pushes and never merges.
+- Commits use the target repo's configured git identity.
+- Pull request text follows the humanizer rules. It comes from a fixed template, so no model writes it.
+- It lives in this repository as `plugins/autoclean/`. It is not a mod, so `plugins/AGENTS.md`, the root `AGENTS.md`, `README.md`, `.claude-plugin/marketplace.json` and `scripts/check.sh` all need to know about it. Today `scripts/check.sh` treats every folder under `plugins/` except issue-pipeline as a mod.
+
+## Approaches
+
+A. A driver script with small agent calls. A Node script holds the whole flow: finders, git, check runs, retries, file limits, review aggregation and the pull request. Each agent step is a separate `claude -p` call with its own model, tool list and spending cap. It is more code to write and test. In return every rule is enforced by code, which is what the post argues ("keep as much determinism in the loop as possible") and what the owner's own notes say about advice in skill text that the model may skip.
+
+B. One skill that runs the flow inside a Claude session with subagents. It is the quickest to write. The flow becomes advice, the fixer's file limit can't be enforced, and the post found that a long multi-step agent loses instructions as its context fills.
+
+C. GitHub Actions in each repo. Runs don't need the Mac. It needs workflow files and a token secret in thirteen repos, it can't reach the three repos with no remote, and the issue-pipeline acceptance notes record several failed runs while setting up headless runs in Actions.
+
+The owner approved a local run and a plugin, which rules out C. Picking A over B is Claude's call, for the reasons above.
+
+## Design
+
+### What the owner sees
+
+- `/autoclean` in any repo runs it once on that repo and prints the summary. `autoclean find` lists the candidates without calling any model, at no cost.
+- `autoclean sweep <projects-folder>` runs it on every repo in that folder that has `.claude/autoclean.json`, one repo at a time, and writes one summary for the whole sweep. A weekly scheduled task will call it, created only after the trial and with the owner's yes.
+- For each repo, at most one pull request on a branch named `autoclean/<date>`, titled like "Remove 6 unused functions and 2 unused imports". The body lists each removal with the line the finder reported, the candidates the agent skipped and why (so the owner can add them to the ignore list), the commits to revert one removal, and the run's cost. A repo with no remote gets the local branch and a line in the summary instead.
+- No pull request when there are no candidates, when nothing survives, or when an earlier autoclean pull request in that repo is still open.
+
+### Layout (Claude's call)
+
+```
+plugins/autoclean/
+  .claude-plugin/plugin.json
+  skills/autoclean/SKILL.md                the /autoclean command: runs the CLI on the current repo, relays the summary
+  skills/autoclean/scripts/autoclean.mjs   CLI: run [repo], sweep <folder>, find [repo]
+  skills/autoclean/scripts/lib/*.mjs       finders, candidates, git, check, agent calls, review, pull request, report
+  skills/autoclean/prompts/*.md            cleaner, fixer and the four reviewers
+  test/                                    node --test, with fake `claude`, `gh`, `uvx` and `npx` binaries
+  test/fixtures/                           a small Python repo with planted dead code and a planted false positive
+  package.json                             npm run check
+  docs/superpowers/                        this document and the plan
+```
+
+The CLI sits inside the skill folder because issue-pipeline does the same (`skills/ship/scripts/pipeline.mjs` with `scripts/lib/`). No dependencies beyond Node's standard library, like issue-pipeline's CLI.
+
+### Repo config (Claude's call)
+
+`.claude/autoclean.json` in the target repo is optional. Its presence opts the repo into the sweep, and a by-hand run works without it. Fields, each with a default:
+
+| Field | Default |
+|---|---|
+| `check` | `scripts/check.sh` if present, else `npm run check` if `package.json` has it, else `npm test` if it has that, else `uv run pytest` |
+| `setup` | `npm ci` when `package-lock.json` exists, `uv sync` when `uv.lock` exists, else nothing |
+| `testPaths` | `tests/**`, `test/**`, `**/__tests__/**`, `**/test_*.py`, `**/*_test.py`, `**/conftest.py`, `**/*.test.*`, `**/*.spec.*` |
+| `ignore` | none. Entries are `file:name` pairs or globs the finders must never report |
+| `maxRemovals` | 10 |
+
+### Finders (Claude's call)
+
+Finders are the source of truth, the way Uber's flag system is. All run without a model:
+
+- Python: `uvx vulture` for unused functions, classes, methods, variables and imports.
+- JavaScript and TypeScript: `npx knip` with its JSON reporter, for unused files, exports and types. Its dependency reports are ignored.
+
+Each report becomes a candidate with an id, kind, name, file, line, finder, confidence and the finder's own line as evidence. The driver drops candidates on the ignore list, candidates recorded in the state file (see below) whose file hasn't changed since, and anything outside files git tracks. It orders the rest by confidence, highest first, and takes `maxRemovals`.
+
+Default exclusions (Claude's call, from a dry run on boe-agent on 2026-12-18, where vulture reported 307 items: 289 were in test files, which pytest fixtures and steps dominate, and most of the rest were route and error handlers registered by decorator; with both excluded, 6 remained):
+
+- A file under `testPaths` is never a candidate. Uses inside tests still count as uses, so a function only tests call stays. That is the cautious choice for a first version.
+- vulture ignores functions under common registering decorators: web routes and handlers, pytest fixtures, pytest-bdd steps and CLI commands. The list lives in the code and the repo config can add to it.
+- Targets named in `[project.scripts]` in `pyproject.toml`, and `bin`, `main` and `exports` in `package.json`, count as used. evals, forja, local-jev and longtail declare console scripts.
+- No repo imports code from another repo (checked across all of them on 2026-12-18), so nothing outside a repo needs to count as a use.
+
+### One run on one repo
+
+1. Skip the repo when an autoclean pull request is open there or the finders report nothing.
+2. Make a worktree outside the repo from the tip of the default branch (the remote's when there is one), on a new `autoclean/<date>` branch, and run `setup`.
+3. Run the check before changing anything. If it fails, stop and report that the default branch is already failing.
+4. For each candidate, call the cleaner. It removes the candidate and follows it through: callers, parameters that only fed it, tests that only tested it, and imports left unused. It returns `removed` or `skipped` with a reason. A skip goes into the state file.
+5. After a removal, run the check. If it fails, call the fixer, up to three times. After each fixer call the driver reverts any change outside `testPaths` and counts that try as failed. If the check still fails, reset to the last commit and record the candidate as failed. If it passes, commit with the subject "Remove `<name>`" and the finder's line in the body. One candidate, one commit. The commit runs the target repo's own git hooks (no `--no-verify`, Claude's call). A commit a hook refuses counts as a failed candidate, with the hook's output in the log.
+6. Static check: run the finders again. Every removed candidate must be gone. A new report in a file a commit touched means the cleaner stopped propagating early (a failure the post names), and that commit fails.
+7. The four reviewers run in parallel over the branch, each with the candidate list and the diff of every commit, and each returns a pass or a fail with a reason for every commit:
+   - only deletes: the commit removes or simplifies code and adds nothing new;
+   - behaviour unchanged: everything still reachable behaves the same;
+   - stays on the list: it removes only its own candidate and what that candidate alone needed;
+   - no agent leftovers: no comments, notes or files about the removal itself.
+8. Rebuild the branch from its base with only the commits that passed every check. A cherry-pick conflict abandons the run. If any commit was dropped, run the check again, and if it fails, abandon the run.
+9. Push and open the pull request, or keep the local branch when there is no remote. Remove the worktree and keep the branch.
+
+### Agent calls (Claude's call)
+
+Every call is `claude -p` in the worktree with `--output-format json`, `--json-schema` for its answer, `--max-budget-usd`, `--no-session-persistence`, `--setting-sources project`, `--strict-mcp-config` and an explicit tool list.
+
+The two settings flags come from a spike on 2026-12-18. Without them, a headless call in this machine's setup loaded 15 user-level plugins (guards, humanizer, check-gate and router among them), 5 MCP servers including Gmail and Linear, and 189 tools, and took 18 seconds to answer "ok". With them it loaded only Claude Code's 4 built-in plugins, no MCP server and 29 tools, took 2 seconds, and still read the repo's own `CLAUDE.md`. So the agents follow each repo's conventions and can't reach the owner's mail or tracker. The cleaner and fixer get Read, Edit, Write, Grep, Glob and Bash. The reviewers get Read, Grep, Glob and Bash. No call may run `git commit`, `git push`, `gh` or any web tool; the driver does all git work.
+
+| Role | Model and effort | Why |
+|---|---|---|
+| Cleaner | sonnet, medium | Work against a clear spec: one named candidate |
+| Fixer | sonnet, medium | A test failure whose cause is the removal just made |
+| Reviewer: only deletes, stays on the list, no agent leftovers | sonnet, medium | Each answers one narrow question |
+| Reviewer: behaviour unchanged | opus, medium | The one question that needs real judgment |
+
+### Spending (Claude's call)
+
+There are three caps: one per call (`--max-budget-usd`), one per repo and one per sweep. The driver sums `total_cost_usd` from every call. When a repo's spending reaches its cap minus the room the four reviewers need, cleaning stops, and the commits made so far still go through review and can become a pull request. When the sweep's spending reaches its cap, the sweep starts no new repo. The amounts are set in the plan and adjusted after the trial.
+
+Claude Code on this machine runs on a subscription, with no API key. So `total_cost_usd` and `--max-budget-usd` are estimates at list price, and what they really spend is the subscription's usage allowance. The summary says so.
+
+### State and reports (Claude's call)
+
+Outside every repo, under `~/.autoclean/`: `state/<repo>.json` and `runs/<date>/`, which keeps one log per repo plus `summary.md`. Worktrees live in `~/.autoclean/worktrees/` while a run lasts.
+
+The state file records every candidate that didn't make it, with the reason and the hash of its file, so a candidate that keeps failing doesn't take a slot every week. That covers four outcomes:
+
+- the cleaner skipped it;
+- the check stayed red after the fixer's three tries, or a hook refused the commit;
+- it failed the static check or a reviewer;
+- the owner closed its pull request without merging.
+
+For that last one, the pull request body carries the candidate ids in an HTML comment, and the next run reads closed, unmerged `autoclean/*` pull requests with `gh` and records their candidates. A recorded candidate comes back only when its file changes. The summary lists the recorded ones so the owner can move any of them to the repo's ignore list for good.
+
+## Testing
+
+- Unit tests with `node --test` for everything the driver decides: config defaults, finder parsing, candidate filtering and ordering, the fixer's file limit, review aggregation, branch rebuild, the pull request text. Agent and `gh` calls go through fake binaries, the way issue-pipeline's tests use `test/helpers/fake-gh.mjs`.
+- One acceptance run on the fixtures with real models before the trial. The Python fixture plants three dead functions, one of them with a test that only tests it, and one function that looks unused but is called by name through `getattr`. A pass removes the three, deletes that test and leaves the fourth.
+
+## Trial
+
+By hand on boe-agent (Python, with ruff, mypy and pytest) and warhammer (TypeScript, with tsc and vitest). Each opens a real pull request if anything survives. The trial records, per repo: run time, cost, candidates found, skipped, removed and dropped with the reasons, and what the owner had to correct. With that in hand the owner decides whether the weekly sweep goes ahead, changes, or stops.
+
+## Left to the builder
+
+- The spending caps, to be adjusted after the trial.
+- vulture's confidence threshold, the exact decorator list, and how to find knip's config in a repo.
+- Whether a safe automatic fix, such as ruff's fix for unused imports, runs before the cleaner so those candidates need no model.
+- The exact pull request template, within the rules above.

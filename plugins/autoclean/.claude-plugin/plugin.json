@@ -1,0 +1,10 @@
+{
+  "name": "autoclean",
+  "description": "Finds unused code in a repo with deterministic finders, removes it one candidate at a time, keeps only removals that pass the repo's check and a set of reviewers, and opens at most one pull request per repo per run.",
+  "version": "0.1.0",
+  "author": { "name": "AndresRubio", "url": "https://github.com/AndresRubio" },
+  "homepage": "https://github.com/AndresRubio/andres-skills",
+  "repository": "https://github.com/AndresRubio/andres-skills",
+  "license": "MIT",
+  "keywords": ["cleanup", "dead-code", "automation", "pull-requests"]
+}
