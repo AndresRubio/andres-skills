@@ -89,8 +89,8 @@ test("the data shows its age once two weekday runs are missed", async () => {
   assert.ok(tuesday.texts.includes("5 days old"));
 });
 
-// The widget turns a link it doesn't trust into null. What the app does with a null link
-// is not tested here; this test skips them.
+// The widget turns a link it doesn't trust into null, which the app's API defines as no
+// tap, so this test skips nulls.
 test("links go only to the hosts widget.json names, whatever the data holds", async () => {
   const strays = [], seen = new Set();
   for (const [label, data] of Object.entries(DATA)) {
