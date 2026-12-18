@@ -3,6 +3,7 @@ import { runCommand } from './check.mjs';
 import { git, rebuild, showCommit, trackedFiles, unstagedPaths, restoreFromIndex } from './git.mjs';
 
 const MIN_PREFIX = 7;
+const DROPPED_REASON = 'no longer applies once the commits that failed review are dropped';
 
 // A verdict may name the full sha or a short one of at least 7 characters.
 function matchCommit(shas, named) {
@@ -56,20 +57,26 @@ export async function reviewCommits({ dir, commits, budget }) {
 const keyOf = (message) => /^autoclean-key: (.+)$/m.exec(message)?.[1].trim();
 
 // Drops the commits that failed review by rebuilding the branch from baseRef with the rest, then
-// re-runs the check. With no failures nothing changes.
+// re-runs the check. A commit that no longer applies is dropped too. With no failures nothing
+// changes.
 export function keepPassing({ dir, baseRef, commits, failed, config }) {
-  if (failed.length === 0) return { status: 'ready', kept: commits };
+  if (failed.length === 0) return { status: 'ready', kept: commits, dropped: [] };
   const failing = new Set(failed.map((f) => f.sha));
   const passing = commits.filter((c) => !failing.has(c.sha));
-  if (!rebuild(dir, baseRef, passing.map((c) => c.sha))) return { status: 'abandoned', kept: [], reason: 'cherry-pick conflict' };
+  const { dropped: droppedShas } = rebuild(dir, baseRef, passing.map((c) => c.sha));
+  const dropped = passing
+    .filter((c) => droppedShas.includes(c.sha))
+    .map((c) => ({ ...c, reason: DROPPED_REASON }));
+  const survivors = passing.filter((c) => !droppedShas.includes(c.sha));
+  if (survivors.length === 0) return { status: 'ready', kept: [], dropped };
 
   const result = runCommand(dir, config.check);
   const tracked = trackedFiles(dir);
   const edited = unstagedPaths(dir).filter((p) => tracked.has(p));
   if (edited.length > 0) restoreFromIndex(dir, edited);
-  if (!result.ok) return { status: 'abandoned', kept: [], reason: 'check failed after dropping commits' };
+  if (!result.ok) return { status: 'abandoned', kept: [], dropped, reason: 'check failed after dropping commits' };
 
-  const byKey = new Map(passing.map((c) => [c.candidate.key, c.candidate]));
+  const byKey = new Map(survivors.map((c) => [c.candidate.key, c.candidate]));
   const log = git(dir, 'log', '--reverse', '--format=%H%x1f%B%x1e', `${baseRef}..HEAD`);
   const kept = [];
   for (const entry of log.split('\x1e')) {
@@ -77,5 +84,5 @@ export function keepPassing({ dir, baseRef, commits, failed, config }) {
     const candidate = message === undefined ? undefined : byKey.get(keyOf(message));
     if (sha && candidate) kept.push({ sha, candidate });
   }
-  return { status: 'ready', kept };
+  return { status: 'ready', kept, dropped };
 }

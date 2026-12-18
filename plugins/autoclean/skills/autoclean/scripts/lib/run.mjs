@@ -158,6 +158,13 @@ async function steps({ dir, date, budget, log, run }) {
   if (!review.ok) return { status: 'abandoned', reason: `a reviewer call failed: ${review.errors.join('; ')}` };
 
   const kept = keepPassing({ dir: wt, baseRef: base.ref, commits: loop.commits, failed: review.failed, config });
+  // A dropped commit is not recorded in state, so the next run tries it again.
+  for (const { candidate, reason } of kept.dropped) {
+    log(`Remove ${candidate.name}: dropped (${reason})`);
+    const entry = { candidate, outcome: 'dropped', reason };
+    run.recorded.push(entry);
+    run.fresh.push(entry);
+  }
   if (kept.status === 'abandoned') return { status: 'abandoned', reason: kept.reason };
   if (kept.kept.length === 0) return { status: 'abandoned', reason: 'no removal survived' };
 

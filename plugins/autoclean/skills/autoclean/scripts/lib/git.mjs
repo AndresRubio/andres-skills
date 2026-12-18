@@ -172,19 +172,25 @@ export function commit(dir, subject, body) {
   return { ok: true, sha: head(dir), output };
 }
 
-// Puts the branch back on baseRef and replays the listed commits in order. A conflict (or a pick
-// that comes out empty) abandons the attempt: nothing is left in progress and HEAD is at baseRef.
+// Puts the branch back on baseRef and replays the listed commits one at a time. A pick that
+// conflicts or comes out empty is cleaned up and skipped. Returns { picked, dropped } in input
+// order. Nothing is left in progress and the tree is clean.
 export function rebuild(dir, baseRef, shas) {
   resetHard(dir, baseRef);
+  const picked = [];
+  const dropped = [];
   for (const sha of shas) {
-    if (run(dir, ['cherry-pick', sha]).status !== 0) {
-      run(dir, ['cherry-pick', '--abort']);
-      run(dir, ['cherry-pick', '--quit']);
-      resetHard(dir, baseRef);
-      return false;
+    const good = head(dir);
+    if (run(dir, ['cherry-pick', sha]).status === 0) {
+      picked.push(sha);
+      continue;
     }
+    run(dir, ['cherry-pick', '--abort']);
+    run(dir, ['cherry-pick', '--quit']);
+    resetHard(dir, good);
+    dropped.push(sha);
   }
-  return true;
+  return { picked, dropped };
 }
 
 export function showCommit(dir, sha) {

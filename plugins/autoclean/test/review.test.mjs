@@ -123,7 +123,24 @@ test('a check that fails after the rebuild abandons', () => {
   assert.equal(result.reason, 'check failed after dropping commits');
 });
 
-test('a cherry-pick conflict abandons and leaves HEAD at the base', () => {
+test('a commit that no longer applies is dropped, the others are kept', () => {
+  const dir = tempRepo({ 'f.txt': 'one\n', 'g.txt': 'g\n' });
+  const baseRef = head(dir);
+  const commits = [['f.txt', 'two'], ['f.txt', 'three'], ['g.txt', 'gg']].map(([file, text]) => {
+    fs.writeFileSync(path.join(dir, file), `${text}\n`);
+    git(dir, 'commit', '-q', '-am', `Set ${text}`, '-m', `autoclean-key: key-${text}`);
+    return { sha: head(dir), candidate: { key: `key-${text}` } };
+  });
+  // Dropping the first commit makes the second conflict with the base.
+  const failed = [{ sha: commits[0].sha, reviewer: 'only-deletes', reason: 'x' }];
+  const result = keepPassing({ dir, baseRef, commits, failed, config: { check: 'true' } });
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(result.kept.map((k) => k.candidate.key), ['key-gg']);
+  assert.deepEqual(result.dropped, [{ ...commits[1], reason: 'no longer applies once the commits that failed review are dropped' }]);
+  assert.equal(git(dir, 'status', '--porcelain'), '');
+});
+
+test('nothing left after the rebuild is ready with no kept commits', () => {
   const dir = tempRepo({ 'f.txt': 'one\n' });
   const baseRef = head(dir);
   const commits = ['two', 'three'].map((text) => {
@@ -131,11 +148,11 @@ test('a cherry-pick conflict abandons and leaves HEAD at the base', () => {
     git(dir, 'commit', '-q', '-am', `Set ${text}`, '-m', `autoclean-key: key-${text}`);
     return { sha: head(dir), candidate: { key: `key-${text}` } };
   });
-  // Dropping the first commit makes the second conflict with the base.
   const failed = [{ sha: commits[0].sha, reviewer: 'only-deletes', reason: 'x' }];
-  const result = keepPassing({ dir, baseRef, commits, failed, config: { check: 'true' } });
-  assert.equal(result.status, 'abandoned');
-  assert.equal(result.reason, 'cherry-pick conflict');
+  const result = keepPassing({ dir, baseRef, commits, failed, config: { check: 'false' } });
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(result.kept, []);
+  assert.equal(result.dropped.length, 1);
   assert.equal(head(dir), baseRef);
 });
 
@@ -145,5 +162,6 @@ test('no failures changes nothing', () => {
   const result = keepPassing({ dir, baseRef, commits, failed: [], config: { check: 'false' } });
   assert.equal(result.status, 'ready');
   assert.deepEqual(result.kept, commits);
+  assert.deepEqual(result.dropped, []);
   assert.equal(head(dir), before);
 });

@@ -123,7 +123,7 @@ Default exclusions (Claude's call, from a dry run on boe-agent on 2026-12-18, wh
    - behaviour unchanged: everything still reachable behaves the same;
    - stays on the list: it removes only its own candidate and what that candidate alone needed;
    - no agent leftovers: no comments, notes or files about the removal itself.
-8. Rebuild the branch from its base with only the commits that passed every check. A cherry-pick conflict abandons the run. If any commit was dropped, run the check again, and if it fails, abandon the run.
+8. Rebuild the branch from its base with only the commits that passed every check. A commit that no longer applies once the failed ones are gone (the next removal in the same file, say) is dropped as well, is not recorded in state, and is tried again next run. If any commit was dropped, run the check again, and if it fails, abandon the run. If no commit is left, the run ends with no removal.
 9. Push and open the pull request, or keep the local branch when there is no remote. Remove the worktree and keep the branch.
 
 ### Agent calls (Claude's call)

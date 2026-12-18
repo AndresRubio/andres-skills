@@ -336,7 +336,7 @@ test('rebuild keeps the first and third commit and drops the second', () => {
   const c1 = commitFile(dir, 'one.txt', 'one changed\n');
   const c2 = commitFile(dir, 'two.txt', 'two changed\n');
   const c3 = commitFile(dir, 'three.txt', 'three changed\n');
-  assert.equal(rebuild(dir, base, [c1, c3]), true);
+  assert.deepEqual(rebuild(dir, base, [c1, c3]), { picked: [c1, c3], dropped: [] });
   assert.equal(read(dir, 'one.txt'), 'one changed\n');
   assert.equal(read(dir, 'two.txt'), '2\n');
   assert.equal(read(dir, 'three.txt'), 'three changed\n');
@@ -350,26 +350,42 @@ test('rebuild with no shas leaves HEAD at the base', () => {
   const dir = tempRepo({ 'one.txt': '1\n' });
   const base = head(dir);
   commitFile(dir, 'one.txt', 'changed\n');
-  assert.equal(rebuild(dir, base, []), true);
+  assert.deepEqual(rebuild(dir, base, []), { picked: [], dropped: [] });
   assert.equal(head(dir), base);
 });
 
-test('rebuild returns false on a conflict and leaves a clean tree at the base, with no cherry-pick in progress', () => {
+test('rebuild skips a conflicting commit and leaves a clean tree with no cherry-pick in progress', () => {
   const dir = tempRepo({ 'f.txt': 'line\n', 'other.txt': 'o\n' });
   const base = head(dir);
   const c1 = commitFile(dir, 'other.txt', 'o changed\n');
   const c2 = commitFile(dir, 'f.txt', 'line two\n');
   const c3 = commitFile(dir, 'f.txt', 'line three\n');
   // c3 depends on c2. Dropping c2 makes c3 conflict, after c1 has already applied.
-  assert.equal(rebuild(dir, base, [c1, c3]), false);
-  assert.equal(head(dir), base);
+  assert.deepEqual(rebuild(dir, base, [c1, c3]), { picked: [c1], dropped: [c3] });
+  assert.equal(git(dir, 'rev-list', '--count', `${base}..HEAD`), '1');
   assert.equal(git(dir, 'status', '--porcelain'), '');
   assert.equal(fs.existsSync(path.join(dir, '.git', 'CHERRY_PICK_HEAD')), false);
   assert.equal(fs.existsSync(path.join(dir, '.git', 'sequencer')), false);
-  assert.equal(read(dir, 'other.txt'), 'o\n');
+  assert.equal(read(dir, 'other.txt'), 'o changed\n');
+  assert.equal(read(dir, 'f.txt'), 'line\n');
   // The tree is usable afterwards.
-  assert.equal(rebuild(dir, base, [c1, c2, c3]), true);
+  assert.deepEqual(rebuild(dir, base, [c1, c2, c3]), { picked: [c1, c2, c3], dropped: [] });
   assert.equal(read(dir, 'f.txt'), 'line three\n');
+});
+
+test('rebuild with a conflicting middle commit still picks the commits on either side', () => {
+  const dir = tempRepo({ 'f.txt': 'line\n', 'a.txt': 'a\n', 'z.txt': 'z\n' });
+  const base = head(dir);
+  const c1 = commitFile(dir, 'a.txt', 'a changed\n');
+  const c2 = commitFile(dir, 'f.txt', 'line two\n');
+  const c3 = commitFile(dir, 'f.txt', 'line three\n');
+  const c4 = commitFile(dir, 'z.txt', 'z changed\n');
+  assert.deepEqual(rebuild(dir, base, [c1, c3, c4]), { picked: [c1, c4], dropped: [c3] });
+  assert.equal(read(dir, 'a.txt'), 'a changed\n');
+  assert.equal(read(dir, 'z.txt'), 'z changed\n');
+  assert.equal(read(dir, 'f.txt'), 'line\n');
+  assert.equal(git(dir, 'status', '--porcelain'), '');
+  assert.notEqual(c2, c3);
 });
 
 test('rebuild works inside a linked worktree and leaves it clean after a conflict', () => {
@@ -378,21 +394,21 @@ test('rebuild works inside a linked worktree and leaves it clean after a conflic
   const base = head(wt.path);
   const c2 = commitFile(wt.path, 'f.txt', 'line two\n');
   const c3 = commitFile(wt.path, 'f.txt', 'line three\n');
-  assert.equal(rebuild(wt.path, base, [c3]), false);
+  assert.deepEqual(rebuild(wt.path, base, [c3]), { picked: [], dropped: [c3] });
   assert.equal(head(wt.path), base);
   assert.equal(git(wt.path, 'status', '--porcelain'), '');
   const gitDir = git(wt.path, 'rev-parse', '--absolute-git-dir');
   assert.equal(fs.existsSync(path.join(gitDir, 'CHERRY_PICK_HEAD')), false);
-  assert.equal(rebuild(wt.path, base, [c2, c3]), true);
+  assert.deepEqual(rebuild(wt.path, base, [c2, c3]), { picked: [c2, c3], dropped: [] });
 });
 
-test('rebuild returns false when a pick comes out empty and leaves nothing in progress', () => {
+test('rebuild drops a pick that comes out empty and leaves nothing in progress', () => {
   const dir = tempRepo({ 'f.txt': 'a\n' });
   const base = head(dir);
   const c1 = commitFile(dir, 'f.txt', 'b\n');
   // Picking c1 twice: the second pick changes nothing.
-  assert.equal(rebuild(dir, base, [c1, c1]), false);
-  assert.equal(head(dir), base);
+  assert.deepEqual(rebuild(dir, base, [c1, c1]), { picked: [c1], dropped: [c1] });
+  assert.equal(git(dir, 'rev-list', '--count', `${base}..HEAD`), '1');
   assert.equal(git(dir, 'status', '--porcelain'), '');
   assert.equal(fs.existsSync(path.join(dir, '.git', 'CHERRY_PICK_HEAD')), false);
 });

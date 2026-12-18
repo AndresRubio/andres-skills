@@ -61,9 +61,11 @@ export function prBody({ kept, recorded, spentUsd }) {
         ...recorded.map(({ candidate, outcome, reason }) => `- \`${candidate.name}\` in \`${candidate.file}\`, ${outcome}: ${reason}`),
       ].join('\n'),
     );
-    parts.push(
-      'To stop autoclean from ever proposing one of these again, add its file, or `file:name`, to the `ignore` list in `.claude/autoclean.json`.',
-    );
+    if (recorded.some(({ outcome }) => outcome !== 'dropped')) {
+      parts.push(
+        'To stop autoclean from ever proposing one of these again, add its file, or `file:name`, to the `ignore` list in `.claude/autoclean.json`.',
+      );
+    }
   }
   parts.push('To undo one removal, run `git revert <sha>` with the commit listed above.');
   parts.push(
