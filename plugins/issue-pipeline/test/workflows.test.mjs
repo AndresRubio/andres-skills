@@ -369,7 +369,7 @@ test('pipeline-ready reads checks with the workflow token: checks and statuses r
 
 test('pipeline-ship gives fix mode the workflow token for its checks read: checks and statuses read, ISSUE_PIPELINE_CHECKS_TOKEN only on the Claude step', () => {
   const t = rendered('pipeline-ship.yml');
-  assert.match(t, /\npermissions:\n  contents: write\n  issues: write\n  pull-requests: write\n  id-token: write\n(?:  #.*\n)*  checks: read\n  statuses: read\n\njobs:/);
+  assert.match(t, /\npermissions:\n  contents: write\n  issues: write\n  pull-requests: write\n  id-token: write\n(?:  #.*\n)*  actions: read\n  checks: read\n  statuses: read\n\njobs:/);
   const run = t.slice(t.indexOf('name: Run the pipeline'), t.indexOf('name: Keep the session log'));
   assert.match(run, /^          ISSUE_PIPELINE_CHECKS_TOKEN: \$\{\{ github\.token \}\}$/m);
   assert.equal(t.match(/ISSUE_PIPELINE_CHECKS_TOKEN:/g).length, 1);

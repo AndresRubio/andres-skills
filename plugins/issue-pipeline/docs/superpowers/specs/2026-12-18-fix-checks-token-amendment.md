@@ -31,9 +31,19 @@ A new CLI command, `pipeline.mjs pr <PR> --repo <owner/name>`, reads the pull re
 
 Fix mode's step 2 calls `node "$PIPELINE" pr <PR> --repo "$REPO" > "$RUN_DIR/pr.json"` in place of its own `gh pr view`.
 
-In `templates/github/pipeline-ship.yml`, `permissions` gains `checks: read` and `statuses: read`, and the "Run the pipeline" step sets `ISSUE_PIPELINE_CHECKS_TOKEN: ${{ github.token }}`, with a comment saying why. The route and check steps get nothing new.
+In `templates/github/pipeline-ship.yml`, `permissions` gains `actions: read`, `checks: read` and `statuses: read`, and the "Run the pipeline" step sets `ISSUE_PIPELINE_CHECKS_TOKEN: ${{ github.token }}`, with a comment saying why. The route and check steps get nothing new.
 
 Putting `github.token` in the session's environment gives the session no power it lacks: the job's token can write contents, issues and pull requests, and so can the token the session already holds. Its pushes and labels start no workflows. The run guard already refuses the environment tricks that would point `git` or `gh` somewhere else.
+
+### Correction after the first run
+
+The first fix run with this change, `pipeline-ship` 50412431646 on 2026-12-18, got past the error above and failed one level deeper, once for each check context:
+
+```
+GraphQL: Resource not accessible by integration (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup.contexts.nodes.0.checkSuite.workflowRun)
+```
+
+`gh pr view --json statusCheckRollup` asks for the workflow run behind each check, and reading it needs actions read. `pipeline-ready` never showed this because its workflow has `actions: write` for the sweep. So `pipeline-ship` also asks for `actions: read`. That grants reading the repository's workflow runs and their logs, which the session's own token can already do through the action.
 
 ## Spec and doc changes
 
@@ -44,7 +54,7 @@ Putting `github.token` in the session's environment gives the session no power i
 ## Tests
 
 - `pr` reads the pull request in one call with `FIX_PR_FIELDS`, through `ISSUE_PIPELINE_CHECKS_TOKEN` when set and through `GH_TOKEN` when it is unset or empty. A number that is not a positive integer is a usage error.
-- `pipeline-ship.yml`: the two new permissions, the variable on the "Run the pipeline" step only.
+- `pipeline-ship.yml`: the three new permissions, the variable on the "Run the pipeline" step only.
 - `fix.md` step 2 calls the `pr` command and no longer runs `gh pr view` with `statusCheckRollup`.
 
 ## Rollout

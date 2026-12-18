@@ -509,6 +509,7 @@ Still open:
 | 10:03 | the same run again, in debug mode | the same 9 turns, the same silence | 0.17 dollars |
 | 10:27 | `pipeline-ship` 50276025931, after pull request 36 moved the workflows and `pipeline-fix` went on pull request 35 again | refused by claude-code-action before the session started: the workflow file in the pull request's merge commit no longer matched `main`. The new check parked issue 15 as a run that never started | none |
 | 10:28 | `pipeline-ship` 50276260863, started by an owner reply on issue 15 | the same 9 turns. The new check posted "The run stopped before taking the lock" with `needs-decision`, and the session log was kept | 0.14 dollars |
+| 23:42 | `pipeline-ship` 50412431646, after pull request 26 here (merged as `f883015`) and pull request 37 of the sandbox (squash-merged as `0876f65`), started by an owner reply on issue 15 | `pipeline.mjs pr` read the checks with the workflow token and failed one level deeper, on the workflow run behind each check, which needs actions read. The session stopped before the lock after 9 turns, and the check parked issue 15 again | 0.19 dollars |
 
 What it settled:
 
@@ -527,10 +528,11 @@ What changed on `main` after it, in 0.3.11 still:
 - On a private repository the ship job keeps the session's own log, `claude-execution-output.json`, as an artifact for 7 days. A public repository does not, because its artifacts are public too.
 - Those two went in with pull request 24 of this repository, merged as `30fa5c5`. Pull request 36 of the private sandbox regenerated its workflows from them, merged as `738135c`.
 - Fix mode reads its pull request with the checks through `pipeline.mjs pr`, which uses `ISSUE_PIPELINE_CHECKS_TOKEN`. `pipeline-ship` sets it to `github.token` on the Claude step and gains `checks: read` and `statuses: read`, as `pipeline-ready` did in 0.3.10. Design in `docs/superpowers/specs/2026-12-18-fix-checks-token-amendment.md`.
+- Run 50412431646 showed that `gh`'s checks read also needs actions read, so `pipeline-ship` asks for `actions: read` too. That also settles part of what 0.3.10 left open: `pipeline-ready` reads checks only because its `actions: write` covers this. In that run the session also printed the checks token's length and its first four characters, `ghs_`, while it looked for the cause. That is only the token's type, the token expired with the job, and the log is a private artifact, but the run guard does not stop a session from printing an environment variable.
 
-The trial's spend so far is 7.56 dollars.
+The trial's spend so far is 7.75 dollars.
 
-Next, each at the owner's word: merge the checks token change, regenerate the private sandbox's workflows again, and start a fix run on pull request 35 with an owner reply on issue 15. Tag `issue-pipeline--v0.3.11` only once a fix run has worked in Actions. Then check that a fix run started by the `pipeline-fix` label works too, on a pull request opened after the last workflow change.
+Next, each at the owner's word: merge the actions read change, regenerate the private sandbox's workflows again, and start a fix run on pull request 35 with an owner reply on issue 15. Tag `issue-pipeline--v0.3.11` only once a fix run has worked in Actions. Then check that a fix run started by the `pipeline-fix` label works too, on a pull request opened after the last workflow change.
 
 ## Conventions this work followed
 
