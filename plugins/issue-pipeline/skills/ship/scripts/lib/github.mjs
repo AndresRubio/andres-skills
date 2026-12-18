@@ -83,6 +83,13 @@ export function fetchPrWithChecks(repo, number, gh = ghJson) {
   return viewPr(repo, number, PR_CHECKS_FIELDS, gh);
 }
 
+// What fix mode reads of its pull request, checks included, in one answer.
+export const FIX_PR_FIELDS = 'number,url,headRefName,headRefOid,baseRefName,labels,mergeable,statusCheckRollup,comments,reviews,body,isCrossRepository';
+
+export function fetchFixPr(repo, number, gh = ghJson) {
+  return viewPr(repo, number, FIX_PR_FIELDS, gh);
+}
+
 // Posts a comment body through a file (free text never goes on a command line). Tests set
 // ISSUE_PIPELINE_BODY_FILE so the fake gh sees a stable path.
 export function postPrComment(repo, number, body, gh = ghText, env = process.env) {

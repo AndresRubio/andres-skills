@@ -7,7 +7,7 @@ import { loadConfig } from './config.mjs';
 import { formatMarker, parseMarker, defaultRun } from './marker.mjs';
 import { lockStatus, PIPELINE_BOTS } from './lock.mjs';
 import { checkEligibility, LANES } from './eligibility.mjs';
-import { ghJson, ghText, isRepoSlug, fetchSplitParent, fetchIssue, fetchPr, currentRepo, fetchActiveRuns, fetchPrComments, postPrComment, postIssueComment } from './github.mjs';
+import { ghJson, ghText, isRepoSlug, fetchSplitParent, fetchIssue, fetchPr, fetchFixPr, currentRepo, fetchActiveRuns, fetchPrComments, postPrComment, postIssueComment } from './github.mjs';
 import { computeVerdict, formatVerdictBody, latestVerdict } from './verdict.mjs';
 import { waitingFor, KEY_RE } from './runs.mjs';
 import { splitInto } from './split.mjs';
@@ -325,6 +325,16 @@ export const COMMANDS = {
     const number = Number(v._[0]);
     if (!Number.isInteger(number) || number < 1) throw new UsageError('issue number must be a positive integer');
     return fetchIssue(v.repo ?? currentRepo(), number);
+  },
+  // Fix mode's read of its pull request. In Actions the session's own token cannot read checks on a
+  // private repository, so the workflow passes its token in ISSUE_PIPELINE_CHECKS_TOKEN for this call.
+  pr: (argv) => {
+    const v = parse(argv, { repo: { type: 'string' } }, 1);
+    required(v, 'repo');
+    if (!isRepoSlug(v.repo)) throw new UsageError(`--repo must be owner/name, got ${JSON.stringify(v.repo)}`);
+    if (!/^\d+$/.test(v._[0]) || Number(v._[0]) < 1) throw new UsageError('pull request number must be a positive integer');
+    const token = process.env.ISSUE_PIPELINE_CHECKS_TOKEN || undefined;
+    return fetchFixPr(v.repo, Number(v._[0]), (args) => ghJson(args, { token }));
   },
   'active-runs': async (argv) => {
     const v = parse(argv, {
