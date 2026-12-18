@@ -4,6 +4,7 @@ import path from 'node:path';
 import { KIND_ORDER } from './candidates.mjs';
 import { git } from './git.mjs';
 import { runSync, minutes } from './proc.mjs';
+import { joinList, outcomeLine } from './words.mjs';
 
 // Each gh call gets this long. Tests lower it.
 export const ghLimits = { timeoutMs: 2 * 60_000 };
@@ -22,16 +23,20 @@ function phrase(kind, count) {
   return `${count} unused ${word}`;
 }
 
-function joinList(items) {
-  if (items.length <= 1) return items.join('');
-  return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`;
-}
-
-export function prTitle(candidates) {
+// The title says what the commits did. An export whose code stayed in its file only lost its
+// `export` keyword, so it is counted apart from the items that were deleted.
+export function prTitle(kept) {
   const counts = new Map();
-  for (const c of candidates) counts.set(c.kind, (counts.get(c.kind) ?? 0) + 1);
+  let unexported = 0;
+  for (const { candidate, change } of kept) {
+    if (change === 'unexported') unexported += 1;
+    else counts.set(candidate.kind, (counts.get(candidate.kind) ?? 0) + 1);
+  }
   const groups = [...counts].sort((a, b) => b[1] - a[1] || kindRank(a[0]) - kindRank(b[0]));
-  return `Remove ${joinList(groups.map(([kind, n]) => phrase(kind, n)))}`;
+  const removed = groups.length > 0 ? `Remove ${joinList(groups.map(([kind, n]) => phrase(kind, n)))}` : '';
+  if (unexported === 0) return removed;
+  const names = `${unexported} name${unexported === 1 ? '' : 's'}`;
+  return removed ? `${removed} and stop exporting ${names}` : `Stop exporting ${names}`;
 }
 
 function keysComment(keys) {
@@ -47,30 +52,31 @@ function finding({ finder, kind, confidence }) {
   return `${finder} reported it as ${what}${sure}.`;
 }
 
-export function prBody({ kept, recorded, spentUsd }) {
-  const parts = [
-    "autoclean found these items unused and removed them one commit at a time. Each removal passed this repo's check and four reviewers.",
+const item = ({ sha, candidate }) =>
+  `- \`${candidate.name}\` in \`${candidate.file}\` line ${candidate.line}, commit ${sha.slice(0, 7)}. ${finding(candidate)}`;
+
+// rebuilt says the branch was rebuilt without the commits that failed review and checked again.
+export function prBody({ kept, recorded, rebuilt = false, spentUsd }) {
+  const removed = kept.filter((k) => k.change !== 'unexported');
+  const unexported = kept.filter((k) => k.change === 'unexported');
+  const intro = [
+    "autoclean made one commit for each item below. Each one passed this repo's check when autoclean made it, and four reviewers read every commit and passed it.",
   ];
-  parts.push(
-    [
-      'Removed:',
-      ...kept.map(({ sha, candidate }) => `- \`${candidate.name}\` in \`${candidate.file}\` line ${candidate.line}, commit ${sha.slice(0, 7)}. ${finding(candidate)}`),
-    ].join('\n'),
-  );
+  if (rebuilt) intro.push('The commits that failed review were then left out, and the check passed again on this branch without them.');
+  const parts = [intro.join(' ')];
+  if (removed.length > 0) parts.push(['Removed:', ...removed.map(item)].join('\n'));
+  if (unexported.length > 0) {
+    parts.push(['No longer exported (the code stays in its file, and only the `export` keyword went):', ...unexported.map(item)].join('\n'));
+  }
   if (recorded.length > 0) {
-    parts.push(
-      [
-        'Skipped or failed, and left alone:',
-        ...recorded.map(({ candidate, outcome, reason }) => `- \`${candidate.name}\` in \`${candidate.file}\`, ${outcome}: ${reason}`),
-      ].join('\n'),
-    );
+    parts.push(['Not in this pull request:', ...recorded.map((entry) => `- ${outcomeLine(entry)}`)].join('\n'));
     if (recorded.some(({ outcome }) => outcome !== 'dropped')) {
       parts.push(
         'To stop autoclean from ever proposing one of these again, add its file, or `file:name`, to the `ignore` list in `.claude/autoclean.json`.',
       );
     }
   }
-  parts.push('To undo one removal, run `git revert <sha>` with the commit listed above.');
+  parts.push('To take one item out, revert its commit on this branch before merging.');
   parts.push(
     `This run cost about $${spentUsd.toFixed(2)} at list price (Claude Code runs on a subscription, so this is an estimate of usage).`,
   );

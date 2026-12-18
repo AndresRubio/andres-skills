@@ -67,7 +67,7 @@ test('a failing verdict is reported, and keepPassing drops that commit and keeps
   }
   assert.deepEqual(log.map((c) => c.role).sort(), [...REVIEWERS].sort());
 
-  const kept = keepPassing({ dir, baseRef, commits, failed: review.failed, config: { check: 'true' } });
+  const kept = await keepPassing({ dir, baseRef, commits, failed: review.failed, config: { check: 'true' } });
   assert.equal(kept.status, 'ready');
   assert.deepEqual(kept.kept.map((k) => k.candidate.key), ['key-a', 'key-c']);
   assert.equal(git(dir, 'log', '--format=%H', `${baseRef}..HEAD`).split('\n').length, 2);
@@ -115,15 +115,15 @@ test('a reviewer call that errors makes ok false and its cost still counts', asy
   assert.ok(Math.abs(budget.spent - 1.8) < 1e-9);
 });
 
-test('a check that fails after the rebuild abandons', () => {
+test('a check that fails after the rebuild abandons', async () => {
   const { dir, baseRef, commits } = setup();
   const failed = [{ sha: commits[1].sha, reviewer: 'stays-on-list', reason: 'x' }];
-  const result = keepPassing({ dir, baseRef, commits, failed, config: { check: 'false' } });
+  const result = await keepPassing({ dir, baseRef, commits, failed, config: { check: 'false' } });
   assert.equal(result.status, 'abandoned');
-  assert.equal(result.reason, 'check failed after dropping commits');
+  assert.equal(result.reason, 'the check failed once the commits that failed review were dropped');
 });
 
-test('a commit that no longer applies is dropped, the others are kept', () => {
+test('a commit that no longer applies is dropped, the others are kept', async () => {
   const dir = tempRepo({ 'f.txt': 'one\n', 'g.txt': 'g\n' });
   const baseRef = head(dir);
   const commits = [['f.txt', 'two'], ['f.txt', 'three'], ['g.txt', 'gg']].map(([file, text]) => {
@@ -133,14 +133,14 @@ test('a commit that no longer applies is dropped, the others are kept', () => {
   });
   // Dropping the first commit makes the second conflict with the base.
   const failed = [{ sha: commits[0].sha, reviewer: 'only-deletes', reason: 'x' }];
-  const result = keepPassing({ dir, baseRef, commits, failed, config: { check: 'true' } });
+  const result = await keepPassing({ dir, baseRef, commits, failed, config: { check: 'true' } });
   assert.equal(result.status, 'ready');
   assert.deepEqual(result.kept.map((k) => k.candidate.key), ['key-gg']);
   assert.deepEqual(result.dropped, [{ ...commits[1], reason: 'no longer applies once the commits that failed review are dropped' }]);
   assert.equal(git(dir, 'status', '--porcelain'), '');
 });
 
-test('nothing left after the rebuild is ready with no kept commits', () => {
+test('nothing left after the rebuild is ready with no kept commits', async () => {
   const dir = tempRepo({ 'f.txt': 'one\n' });
   const baseRef = head(dir);
   const commits = ['two', 'three'].map((text) => {
@@ -149,17 +149,17 @@ test('nothing left after the rebuild is ready with no kept commits', () => {
     return { sha: head(dir), candidate: { key: `key-${text}` } };
   });
   const failed = [{ sha: commits[0].sha, reviewer: 'only-deletes', reason: 'x' }];
-  const result = keepPassing({ dir, baseRef, commits, failed, config: { check: 'false' } });
+  const result = await keepPassing({ dir, baseRef, commits, failed, config: { check: 'false' } });
   assert.equal(result.status, 'ready');
   assert.deepEqual(result.kept, []);
   assert.equal(result.dropped.length, 1);
   assert.equal(head(dir), baseRef);
 });
 
-test('no failures changes nothing', () => {
+test('no failures changes nothing', async () => {
   const { dir, baseRef, commits } = setup();
   const before = head(dir);
-  const result = keepPassing({ dir, baseRef, commits, failed: [], config: { check: 'false' } });
+  const result = await keepPassing({ dir, baseRef, commits, failed: [], config: { check: 'false' } });
   assert.equal(result.status, 'ready');
   assert.deepEqual(result.kept, commits);
   assert.deepEqual(result.dropped, []);

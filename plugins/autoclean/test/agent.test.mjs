@@ -84,7 +84,9 @@ test('the deny list keeps agents off every git command that writes refs, config,
   ];
   for (const cmd of git) assert.ok(DENIED.includes(`Bash(git ${cmd}:*)`), cmd);
   for (const other of ['Bash(gh:*)', 'WebFetch', 'WebSearch']) assert.ok(DENIED.includes(other), other);
-  assert.equal(DENIED.length, git.length + 3);
+  const globalOptions = ['-C', '-c', '--git-dir', '--work-tree'];
+  for (const option of globalOptions) assert.ok(DENIED.includes(`Bash(git ${option}:*)`), option);
+  assert.equal(DENIED.length, git.length + globalOptions.length + 3);
 });
 
 test('a call that times out kills claude and everything it started, and counts at the role\'s cap', async () => {

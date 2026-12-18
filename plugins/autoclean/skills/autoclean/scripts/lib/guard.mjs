@@ -1,8 +1,17 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { git, head, currentBranchRef, statusLines } from './git.mjs';
 
-// The agents work in a worktree, which shares refs and local config with the owner's repo, and
-// they have Bash. A snapshot of the owner's repo before an agent call and a compare right after
-// it catch a call that changed something the driver never looks at.
+// The agents work in a worktree, which shares refs, local config and hooks with the owner's repo,
+// and they have Bash. A snapshot of the owner's repo before an agent call and a compare right
+// after it catch a call that changed something the driver never looks at. It is a check against
+// mistakes, such as a git command run in the wrong folder or a hook installer, not a sandbox:
+// an agent with Bash can still write outside both repos.
+
+// Remote-tracking refs are left out: a fetch in the background moves them, and a run never reads
+// them after it has pinned its base commit.
+const watchedRef = (name, skip) => !skip.includes(name) && !name.startsWith('refs/remotes/');
 
 function refs(repoDir, skip) {
   const lines = git(repoDir, 'for-each-ref', '--format=%(refname) %(objectname)').split('\n').filter(Boolean);
@@ -12,7 +21,7 @@ function refs(repoDir, skip) {
         const at = line.lastIndexOf(' ');
         return [line.slice(0, at), line.slice(at + 1)];
       })
-      .filter(([name]) => !skip.includes(name)),
+      .filter(([name]) => watchedRef(name, skip)),
   );
 }
 
@@ -26,15 +35,53 @@ function localConfig(repoDir) {
   return git(repoDir, 'config', '--local', '--list').split('\n').filter(Boolean).sort();
 }
 
+// A file's content as a hash: a symlink by its target, a folder or a missing path as a marker.
+function contentHash(file) {
+  let stat;
+  try {
+    stat = fs.lstatSync(file);
+  } catch {
+    return 'missing';
+  }
+  if (stat.isSymbolicLink()) return `link:${fs.readlinkSync(file)}`;
+  if (!stat.isFile()) return 'not-a-file';
+  return crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex');
+}
+
+// The folder git runs the owner's hooks from (core.hooksPath, else .git/hooks), and each file in
+// it by name and content. A hook installed there would run on the owner's next commit. git never
+// runs the .sample files, so they are left out.
+function hooks(repoDir) {
+  const dir = path.resolve(repoDir, git(repoDir, 'rev-parse', '--git-path', 'hooks'));
+  let names;
+  try {
+    names = fs.readdirSync(dir, { recursive: true });
+  } catch {
+    names = [];
+  }
+  const files = names.filter((name) => !name.endsWith('.sample')).sort();
+  return { dir, files: new Map(files.map((name) => [name, contentHash(path.join(dir, name))])) };
+}
+
+// The status of the owner's checkout. Edits to a file that was already changed before the call
+// don't show here; hashing those files would stop a run every time the owner saves a file they are
+// working on.
 function status(repoDir) {
   return statusLines(repoDir).split('\0').filter(Boolean).sort();
 }
 
-// Records the owner's refs, what its checkout has checked out, its local git config and the
-// status of the checkout. The refs named in skipRefs are left out: the worktree's own branch moves
-// with every commit the driver makes, and the driver checks HEAD itself.
+// Records the owner's refs, what its checkout has checked out, its local git config, its hooks and
+// the status of the checkout. The refs named in skipRefs are left out: the worktree's own branch
+// moves with every commit the driver makes, and the driver checks HEAD itself.
 export function snapshot(repoDir, { skipRefs = [] } = {}) {
-  return { skipRefs, refs: refs(repoDir, skipRefs), checkedOut: checkedOut(repoDir), config: localConfig(repoDir), status: status(repoDir) };
+  return {
+    skipRefs,
+    refs: refs(repoDir, skipRefs),
+    checkedOut: checkedOut(repoDir),
+    config: localConfig(repoDir),
+    hooks: hooks(repoDir),
+    status: status(repoDir),
+  };
 }
 
 const added = (now, before) => now.filter((x) => !before.includes(x));
@@ -45,6 +92,11 @@ const MAX_LISTED = 10;
 function list(items) {
   if (items.length <= MAX_LISTED) return items.join(', ');
   return `${items.slice(0, MAX_LISTED).join(', ')} and ${items.length - MAX_LISTED} more`;
+}
+
+// The keys whose value differs between two maps, a key missing from one included.
+function differing(now, before) {
+  return [...new Set([...now.keys(), ...before.keys()])].filter((k) => now.get(k) !== before.get(k)).sort();
 }
 
 // Returns a plain sentence naming what changed in the owner's repo since `before`, or null.
@@ -62,6 +114,12 @@ export function compare(repoDir, before) {
   const configRemoved = added(before.config, now.config);
   if (configAdded.length > 0) parts.push(`the local git config gained ${list(configAdded)}`);
   if (configRemoved.length > 0) parts.push(`the local git config lost ${list(configRemoved)}`);
+  if (now.hooks.dir !== before.hooks.dir) {
+    parts.push(`git now runs hooks from ${now.hooks.dir} instead of ${before.hooks.dir}`);
+  } else {
+    const hooksChanged = differing(now.hooks.files, before.hooks.files);
+    if (hooksChanged.length > 0) parts.push(`the hooks in ${now.hooks.dir} changed (${list(hooksChanged)})`);
+  }
   const statusAdded = added(now.status, before.status);
   const statusRemoved = added(before.status, now.status);
   if (statusAdded.length > 0 || statusRemoved.length > 0) {

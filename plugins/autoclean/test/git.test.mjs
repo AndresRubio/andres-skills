@@ -506,3 +506,14 @@ test('unmergedAutocleanBranches lists only autoclean branches with commits the b
   git(dir, 'merge', '-q', '--ff-only', 'autoclean/2026-12-08');
   assert.deepEqual(unmergedAutocleanBranches(dir, 'main'), []);
 });
+
+test('createWorktree names the worktree and branch to onPlanned before it adds them', () => {
+  const dir = tempRepo({ 'a.txt': 'a\n' });
+  let planned = null;
+  const wt = createWorktree(dir, 'main', '2026-12-18', {
+    onPlanned: (p) => {
+      planned = { ...p, existed: fs.existsSync(p.path) };
+    },
+  });
+  assert.deepEqual(planned, { path: wt.path, branch: wt.branch, existed: false });
+});

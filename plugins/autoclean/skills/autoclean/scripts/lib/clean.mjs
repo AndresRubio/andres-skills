@@ -1,4 +1,6 @@
-import { callAgent, REVIEW_RESERVE_USD } from './agent.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { callAgent, ROLES, REVIEW_RESERVE_USD } from './agent.mjs';
 import { runCommand } from './check.mjs';
 import { isTestPath } from './config.mjs';
 import { snapshot, compare } from './guard.mjs';
@@ -11,8 +13,12 @@ const MAX_FIXER_TRIES = 3;
 
 const failed = (outcome, reason) => ({ outcome, reason });
 
-// True once only the review reserve is left of the repo's budget.
-const reserveReached = (budget) => budget.spent >= budget.limit - REVIEW_RESERVE_USD;
+// True when a call of this role, at its spending cap, would eat into the review reserve. Checked
+// before every cleaner and fixer call, so cleaning never leaves the reviewers short.
+const noRoomFor = (budget, role) => budget.spent + ROLES[role].budgetUsd > budget.limit - REVIEW_RESERVE_USD;
+
+// The smallest repo budget that leaves room for one cleaner call and the reviewers.
+export const MIN_REPO_BUDGET_USD = REVIEW_RESERVE_USD + ROLES.cleaner.budgetUsd;
 
 const budgetStop = (budget) =>
   `Stopping: $${budget.spent.toFixed(2)} spent of $${budget.limit.toFixed(2)}, and $${REVIEW_RESERVE_USD.toFixed(2)} is kept for review`;
@@ -68,7 +74,7 @@ async function agentCall(ctx, role, vars, { who, label }) {
   const res = await callAgent(role, vars, { cwd: dir });
   budget.spent += res.costUsd ?? 0;
   const changed = compare(repoDir, owner);
-  if (changed) throw new Error(`${label} for ${ctx.candidate.name} changed the repo at ${repoDir}: ${changed}`);
+  if (changed) throw new Error(`the repo at ${repoDir} changed while ${label} for ${ctx.candidate.name} ran: ${changed}`);
   readTree(dir, index);
   removeCreated(dir, untracked, say, who);
   return res;
@@ -76,8 +82,8 @@ async function agentCall(ctx, role, vars, { who, label }) {
 
 // Runs the check, then undoes edits it made to tracked files (a formatter, say), so they can't
 // leak into a commit. Done before the result is looked at.
-function runCheck(dir, config, say) {
-  const result = runCommand(dir, config.check);
+async function runCheck(dir, config, say) {
+  const result = await runCommand(dir, config.check);
   const tracked = trackedFiles(dir);
   const edited = unstagedPaths(dir).filter((p) => tracked.has(p));
   if (edited.length > 0) {
@@ -92,9 +98,33 @@ function lastLine(text) {
   return (lines.at(-1) ?? '').slice(0, 200);
 }
 
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Comments are dropped first, so a comment that names the item doesn't count as its declaration.
+const withoutComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|\s)\/\/.*$/gm, '$1');
+
+// What a commit did to its item: 'unexported' when knip reported an unused export and the file
+// still declares the name afterwards (the code stayed and only the export went), else 'removed'.
+// Worked out from the file, not from what the cleaner says it did. A use of the name elsewhere in
+// the file, such as JSON.parse for an export named parse, is not a declaration.
+function changeKind(dir, candidate) {
+  if (candidate.finder !== 'knip' || !['export', 'type'].includes(candidate.kind)) return 'removed';
+  let text;
+  try {
+    text = fs.readFileSync(path.join(dir, candidate.file), 'utf8');
+  } catch {
+    return 'removed';
+  }
+  const name = escapeRegExp(candidate.name);
+  const declaration = new RegExp(
+    `(^|[^\\w$.])(?:const|let|var|class|interface|type|enum|namespace|function\\s*\\*?)\\s+${name}(?![\\w$])`,
+  );
+  return declaration.test(withoutComments(text)) ? 'unexported' : 'removed';
+}
+
 // Turns one candidate into a commit, or says why it didn't become one. It may leave the tree
 // dirty on a failure; the caller resets it. `previous` is the finder result before this removal.
-// Outcome `out-of-budget` means the reserve was reached before a fixer try.
+// Outcome `out-of-budget` means a fixer try would have eaten into the review reserve.
 async function removeOne(ctx, previous) {
   const { dir, config, findCandidates, budget, say, candidate } = ctx;
   const noted = head(dir);
@@ -115,10 +145,10 @@ async function removeOne(ctx, previous) {
   stageTracked(dir);
   if (stagedFiles(dir).length === 0) return failed('failed-agent', 'the cleaner reported a removal but made no change');
 
-  let check = runCheck(dir, config, say);
+  let check = await runCheck(dir, config, say);
   let tries = 0;
   while (!check.ok && tries < MAX_FIXER_TRIES) {
-    if (reserveReached(budget)) return { outcome: 'out-of-budget' };
+    if (noRoomFor(budget, 'fixer')) return { outcome: 'out-of-budget' };
     tries += 1;
     const who = `fixer try ${tries}`;
     const fixed = await agentCall(ctx, 'fixer', { candidate: JSON.stringify(candidate), checkOutput: check.output }, {
@@ -135,7 +165,7 @@ async function removeOne(ctx, previous) {
       for (const p of reverted) say(`${who}: reverted ${p}`);
     }
     stageTracked(dir);
-    check = runCheck(dir, config, say);
+    check = await runCheck(dir, config, say);
   }
   if (!check.ok) {
     const detail = lastLine(check.output);
@@ -150,24 +180,28 @@ async function removeOne(ctx, previous) {
   const fresh = found.find((c) => !known.has(c.key) && staged.has(c.file));
   if (fresh) return failed('failed-static', `the removal made ${fresh.name} in ${fresh.file} newly unused`);
 
+  const change = changeKind(dir, candidate);
+  const subject = change === 'unexported' ? `Stop exporting ${candidate.name}` : `Remove ${candidate.name}`;
   const body = [candidate.evidence, `autoclean-key: ${candidate.key}`].filter(Boolean).join('\n\n');
-  const committed = commit(dir, `Remove ${candidate.name}`, body);
+  const committed = commit(dir, subject, body);
   if (!committed.ok) return failed('failed-hook', committed.output);
-  return { outcome: 'removed', sha: committed.sha, found };
+  return { outcome: 'removed', sha: committed.sha, found, change };
 }
 
-// Removes the candidates one by one in a worktree: one commit each, or a recorded reason.
-// Every call's cost is added to budget.spent. Stops when only the review reserve is left, checked
-// before each candidate and before each fixer try. A candidate cut short that way is not recorded.
+// Removes the candidates one by one in a worktree: one commit each, or a recorded reason. Each
+// commit is { sha, candidate, change }, change being 'removed' or 'unexported'. Every call's cost
+// is added to budget.spent. Stops before a cleaner or fixer call whose cap would eat into the
+// review reserve. A candidate cut short that way is not recorded. onRecord gets each recorded
+// outcome as soon as it is known.
 // repoDir is the owner's repo the worktree belongs to: an agent call that changes it throws.
-export async function removeCandidates({ dir, repoDir, config, candidates, findCandidates, budget, log }) {
+export async function removeCandidates({ dir, repoDir, config, candidates, findCandidates, budget, log, onRecord = () => {} }) {
   if (!repoDir) throw new Error('removeCandidates needs the owner\'s repo folder (repoDir)');
   const commits = [];
   const recorded = [];
   const ownRef = currentBranchRef(dir);
   let previous = await findCandidates(dir);
   for (const candidate of candidates) {
-    if (reserveReached(budget)) {
+    if (noRoomFor(budget, 'cleaner')) {
       log(budgetStop(budget));
       return { commits, recorded, stoppedForBudget: true };
     }
@@ -176,8 +210,8 @@ export async function removeCandidates({ dir, repoDir, config, candidates, findC
     const ctx = { dir, repoDir, ownRef, config, findCandidates, budget, say, candidate };
     const result = await removeOne(ctx, previous);
     if (result.outcome === 'removed') {
-      say(`committed ${result.sha.slice(0, 7)}`);
-      commits.push({ sha: result.sha, candidate });
+      say(`committed ${result.sha.slice(0, 7)}${result.change === 'unexported' ? ' (export keyword only)' : ''}`);
+      commits.push({ sha: result.sha, candidate, change: result.change });
       previous = result.found;
       continue;
     }
@@ -189,7 +223,9 @@ export async function removeCandidates({ dir, repoDir, config, candidates, findC
       return { commits, recorded, stoppedForBudget: true };
     }
     if (result.outcome !== 'skipped') say(`${result.outcome} (${result.reason})`);
-    recorded.push({ candidate, outcome: result.outcome, reason: result.reason });
+    const entry = { candidate, outcome: result.outcome, reason: result.reason };
+    recorded.push(entry);
+    onRecord(entry);
   }
   return { commits, recorded, stoppedForBudget: false };
 }

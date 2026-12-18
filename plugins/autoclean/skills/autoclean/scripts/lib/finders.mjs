@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isTestPath } from './config.mjs';
 import { candidateKey } from './candidates.mjs';
-import { runSync, minutes } from './proc.mjs';
+import { runAsync, minutes } from './proc.mjs';
 import { trackedFiles } from './git.mjs';
 
 // Each finder run gets this long; `npx -y knip` may download first. Tests lower it.
@@ -84,8 +84,8 @@ export function scriptTargets(pyprojectText) {
 
 // Runs a finder and returns its stdout. A finder that is missing, fails or runs past the time
 // limit throws a FinderError that says so. Exit codes in okCodes mean "found something".
-function runTool(tool, command, args, cwd, okCodes) {
-  const res = runSync(command, args, { cwd, timeoutMs: finderLimits.timeoutMs });
+async function runTool(tool, command, args, cwd, okCodes) {
+  const res = await runAsync(command, args, { cwd, timeoutMs: finderLimits.timeoutMs });
   if (res.timedOut) throw new FinderError(tool, `timed out after ${minutes(finderLimits.timeoutMs)}`);
   if (res.error?.code === 'ENOENT') throw new FinderError(tool, `${command} was not found on PATH`);
   if (res.error) throw new FinderError(tool, res.error.message);
@@ -106,11 +106,11 @@ async function runVulture(dir, config) {
     const names = scriptTargets(fs.readFileSync(pyproject, 'utf8'));
     if (names.length > 0) args.push('--ignore-names', names.join(','));
   }
-  return parseVulture(runTool('vulture', 'uvx', args, dir, [3]));
+  return parseVulture(await runTool('vulture', 'uvx', args, dir, [3]));
 }
 
 async function runKnip(dir) {
-  const out = runTool('knip', 'npx', ['-y', 'knip', '--reporter', 'json', '--no-progress'], dir, [1]);
+  const out = await runTool('knip', 'npx', ['-y', 'knip', '--reporter', 'json', '--no-progress'], dir, [1]);
   let report;
   try {
     report = JSON.parse(out);

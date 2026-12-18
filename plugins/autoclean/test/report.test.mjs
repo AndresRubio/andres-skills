@@ -36,10 +36,34 @@ test('writeSummary explains skipped-open-branch with the branch and reason', () 
     { repo: 'local', status: 'skipped-open-branch', branch: 'autoclean/2026-12-11', reason: 'the branch autoclean/2026-12-11 is not merged into main yet', kept: [], recorded: [], spentUsd: 0 },
   ]);
   const text = fs.readFileSync(file, 'utf8');
-  assert.match(text, /Status: skipped-open-branch\nAn autoclean branch from an earlier run is not merged yet/);
+  assert.match(text, /## local\n\nSkipped: an autoclean branch from an earlier run is not merged yet/);
+  assert.doesNotMatch(text, /skipped-open-branch/);
   assert.match(text, /Branch: autoclean\/2026-12-11/);
   assert.match(text, /Reason: the branch autoclean\/2026-12-11 is not merged into main yet/);
   assert.doesNotMatch(text, /[–—]/);
+});
+
+test('writeSummary words statuses and outcomes for a reader, with no codes', () => {
+  const file = writeSummary('2026-12-18', [
+    {
+      repo: 'alpha',
+      status: 'stopped',
+      reason: 'stopped by SIGINT',
+      kept: [{ sha: 'abcdef123', candidate: c('LOCAL'), change: 'unexported' }],
+      recorded: [{ candidate: c('os'), outcome: 'failed-review', reason: 'the reviewer checking that it only deletes said "it reformats"' }],
+      spentUsd: 0,
+    },
+  ]);
+  const text = fs.readFileSync(file, 'utf8');
+  assert.match(text, /## alpha\n\nStopped by a signal before it finished\. Nothing was pushed\.\nReason: stopped by SIGINT/);
+  assert.match(text, /- `LOCAL` in `a\.py` \(kept in its file, no longer exported, commit abcdef1\)/);
+  assert.match(text, /- `os` in `a\.py`\. Failed review: the reviewer checking that it only deletes said "it reformats"/);
+  assert.doesNotMatch(text, /Status:|failed-review|stopped\b(?! by)/);
+});
+
+test('writeSummary names the repos a sweep never started, and why', () => {
+  const file = writeSummary('2026-12-18', [], { notStarted: { why: 'the sweep was stopped', repos: ['beta', 'gamma'] } });
+  assert.match(fs.readFileSync(file, 'utf8'), /Not started, because the sweep was stopped: beta and gamma\./);
 });
 
 test('writeSummary names the repo still running, when asked to', () => {

@@ -29,7 +29,8 @@ const useGh = (routes) => {
   return dir;
 };
 const cand = (kind, name, file = 'a.py') => ({ key: `vulture:${kind}:${file}:${name}`, finder: 'vulture', kind, name, file, line: 1, confidence: 90, evidence: `${file}:1: unused ${kind} '${name}'` });
-const many = (kind, n) => Array.from({ length: n }, (_, i) => cand(kind, `${kind}${i}`));
+const many = (kind, n, change = 'removed') =>
+  Array.from({ length: n }, (_, i) => ({ sha: `abcdef${i}`, candidate: cand(kind, `${kind}${i}`), change }));
 
 test('prTitle groups by kind, biggest group first, ties by kind order', () => {
   assert.equal(prTitle([...many('import', 1), ...many('function', 3)]), 'Remove 3 unused functions and 1 unused import');
@@ -38,19 +39,45 @@ test('prTitle groups by kind, biggest group first, ties by kind order', () => {
   assert.equal(prTitle(many('class', 2)), 'Remove 2 unused classes');
 });
 
-test('prBody lists removals and reasons and round-trips the keys', () => {
-  const kept = [{ sha: 'abcdef1234567', candidate: cand('function', 'old_helper') }];
+test('prTitle counts exports that only lost the export keyword apart from the ones deleted', () => {
+  assert.equal(
+    prTitle([...many('export', 3), ...many('export', 6, 'unexported')]),
+    'Remove 3 unused exports and stop exporting 6 names',
+  );
+  assert.equal(prTitle(many('export', 1, 'unexported')), 'Stop exporting 1 name');
+});
+
+test('prBody lists removals and reasons in plain words and round-trips the keys', () => {
+  const kept = [{ sha: 'abcdef1234567', candidate: cand('function', 'old_helper'), change: 'removed' }];
   const recorded = [{ candidate: cand('import', 'os', 'b.py'), outcome: 'failed-check', reason: 'tests broke' }];
   const body = prBody({ kept, recorded, spentUsd: 1.234 });
-  assert.match(body, /old_helper/);
-  assert.match(body, /abcdef1/);
-  assert.match(body, /tests broke/);
-  assert.match(body, /git revert/);
+  assert.match(body, /Removed:\n- `old_helper` in `a\.py` line 1, commit abcdef1\. vulture reported it as an unused function at 90% confidence\./);
+  assert.match(body, /Not in this pull request:\n- `os` in `b\.py`\. The repo's check failed: tests broke/);
+  assert.doesNotMatch(body, /failed-check/);
+  assert.doesNotMatch(body, /No longer exported/);
+  assert.match(body, /revert its commit on this branch before merging/);
   assert.match(body, /\.claude\/autoclean\.json/);
   assert.match(body, /about \$1\.23 at list price/);
   assert.doesNotMatch(body, /[–—]/);
   assert.deepEqual(parseCandidateKeys(body), [kept[0].candidate.key]);
   assert.deepEqual(parseCandidateKeys('no comment here'), []);
+});
+
+test('prBody puts exports that only lost the export keyword under their own heading', () => {
+  const kept = [
+    { sha: 'aaaaaaa1', candidate: { ...cand('export', 'GONE', 'a.ts'), finder: 'knip' }, change: 'removed' },
+    { sha: 'bbbbbbb2', candidate: { ...cand('export', 'LOCAL', 'a.ts'), finder: 'knip' }, change: 'unexported' },
+  ];
+  const body = prBody({ kept, recorded: [], spentUsd: 0 });
+  assert.match(body, /Removed:\n- `GONE` in `a\.ts` line 1, commit aaaaaaa\. knip reported it as an unused export\.\n\n/);
+  assert.match(body, /No longer exported \(the code stays in its file, and only the `export` keyword went\):\n- `LOCAL` in `a\.ts` line 1, commit bbbbbbb\./);
+  assert.deepEqual(parseCandidateKeys(body), kept.map((k) => k.candidate.key));
+});
+
+test('prBody says the check ran again only when the branch was rebuilt', () => {
+  const kept = [{ sha: 'abcdef1234567', candidate: cand('function', 'old_helper'), change: 'removed' }];
+  assert.doesNotMatch(prBody({ kept, recorded: [], spentUsd: 0 }), /checked again|passed again/);
+  assert.match(prBody({ kept, recorded: [], rebuilt: true, spentUsd: 0 }), /left out, and the check passed again on this branch without them/);
 });
 
 test('parseCandidateKeys survives odd characters in keys', () => {

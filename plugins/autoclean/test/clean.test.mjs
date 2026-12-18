@@ -453,14 +453,14 @@ test('with spent 5.1 of 8 and the 3.0 reserve it stops without calling the clean
   assert.equal(res.budget.spent, 5.1);
 });
 
-test('exactly at the reserve line it stops, and just under it carries on', async () => {
+test('a cleaner call whose $0.75 cap would reach into the reserve is not made, and one that just fits is', async () => {
   const dir = workRepo(FILES);
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }] });
-  const at = await run(dir, { candidates: [cand('foo')], budget: { spent: 5, limit: 8 } });
-  assert.equal(at.stoppedForBudget, true);
-  const under = await run(dir, { candidates: [cand('foo')], budget: { spent: 4.99, limit: 8 } });
-  assert.equal(under.stoppedForBudget, false);
-  assert.equal(under.commits.length, 1);
+  const over = await run(dir, { candidates: [cand('foo')], budget: { spent: 4.26, limit: 8 } });
+  assert.equal(over.stoppedForBudget, true);
+  const fits = await run(dir, { candidates: [cand('foo')], budget: { spent: 4.25, limit: 8 } });
+  assert.equal(fits.stoppedForBudget, false);
+  assert.equal(fits.commits.length, 1);
 });
 
 test('the budget is checked again before each candidate, with the cost of the one before it counted', async () => {
@@ -544,7 +544,7 @@ test('a cleaner that moves another branch of the owner\'s repo stops the run wit
   git(repo, 'branch', 'other', 'HEAD');
   git(dir, 'commit', '-q', '--allow-empty', '-m', 'second');
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], run: 'git branch -f other HEAD' }] });
-  await assert.rejects(run(dir, { candidates: [cand('foo')] }), /the cleaner call for foo changed the repo at .*refs\/heads\/other moved/);
+  await assert.rejects(run(dir, { candidates: [cand('foo')] }), /the repo at .* changed while the cleaner call for foo ran: refs\/heads\/other moved/);
 });
 
 test('a fixer that changes the shared git config stops the run with an error that says so', async () => {
@@ -555,7 +555,7 @@ test('a fixer that changes the shared git config stops the run with an error tha
   });
   await assert.rejects(
     run(dir, { candidates: [cand('foo')], check: NEEDS_FIX }),
-    /the fixer call on try 1 for foo changed the repo at .*local git config gained core\.hookspath=\/no\/such\/hooks/,
+    /the repo at .* changed while the fixer call on try 1 for foo ran: .*local git config gained core\.hookspath=\/no\/such\/hooks/,
   );
 });
 
@@ -563,7 +563,7 @@ test('an agent that edits the owner\'s checkout through an absolute path stops t
   const dir = workRepo(FILES);
   const repo = owners.get(dir);
   withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], run: `echo x >> ${JSON.stringify(path.join(repo, 'src/b.py'))}` }] });
-  await assert.rejects(run(dir, { candidates: [cand('foo')] }), /the cleaner call for foo changed .*the checkout changed \(M src\/b\.py\)/);
+  await assert.rejects(run(dir, { candidates: [cand('foo')] }), /changed while the cleaner call for foo ran: .*the checkout changed \(M src\/b\.py\)/);
 });
 
 test('removeCandidates refuses to run without the owner\'s repo folder', async () => {
@@ -574,7 +574,7 @@ test('removeCandidates refuses to run without the owner\'s repo folder', async (
   );
 });
 
-test('the budget is checked before each fixer try: at the reserve it stops, resets and records nothing', async () => {
+test('the budget is checked before each fixer try: past the reserve it stops, resets and records nothing', async () => {
   const dir = workRepo(FILES);
   const before = head(dir);
   const claude = withFake({
@@ -591,15 +591,28 @@ test('the budget is checked before each fixer try: at the reserve it stops, rese
   assert.ok(res.lines.some((l) => l.startsWith('Stopping: $5.00 spent of $8.00')), res.lines.join('\n'));
 });
 
-test('the budget check before a fixer try lets the try go ahead while under the reserve', async () => {
+test('the budget check before a fixer try lets the try go ahead when its cap fits above the reserve', async () => {
   const dir = workRepo(FILES);
   const claude = withFake({
     cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], cost: 0.5 }],
     fixer: [{ output: FIXED, edits: [{ file: 'tests/test_a.py', to: 'fixed\n' }], cost: 2 }],
   });
-  const res = await run(dir, { candidates: [cand('foo')], check: NEEDS_FIX, budget: { spent: 4, limit: 8 } });
+  const res = await run(dir, { candidates: [cand('foo')], check: NEEDS_FIX, budget: { spent: 3, limit: 8 } });
   assert.equal(res.commits.length, 1);
   assert.equal(calls(claude, 'claude').length, 2);
+});
+
+test('a fixer try is not made below the reserve line when its $0.75 cap would reach into the reserve', async () => {
+  const dir = workRepo(FILES);
+  const claude = withFake({
+    cleaner: [{ output: REMOVED, edits: [REMOVE_FOO], cost: 0.5 }],
+    fixer: [{ output: FIXED, edits: [{ file: 'tests/test_a.py', to: 'fixed\n' }] }],
+  });
+  // 4.5 spent is under the 5.00 line, but 4.5 + 0.75 is over it.
+  const res = await run(dir, { candidates: [cand('foo')], check: NEEDS_FIX, budget: { spent: 4, limit: 8 } });
+  assert.equal(res.stoppedForBudget, true);
+  assert.deepEqual(res.commits, []);
+  assert.deepEqual(calls(claude, 'claude').map((c) => c.role), ['cleaner']);
 });
 
 test('a new ignored symlink to a folder outside is removed without touching what it points at', async () => {
@@ -611,4 +624,62 @@ test('a new ignored symlink to a folder outside is removed without touching what
   assert.equal(res.commits.length, 1);
   assert.ok(!fs.existsSync(path.join(dir, 'build')) && !fs.existsSync(path.join(dir, 'link.pyc')));
   assert.equal(fs.readFileSync(path.join(outside, 'precious.txt'), 'utf8'), 'keep\n');
+});
+
+const TS = { 'src/x.ts': 'export const LOCAL = 1;\nexport const GONE = 2;\nexport const GONE_TOO = 3;\nconsole.log(LOCAL);\n' };
+const knipCand = (name) => ({
+  key: candidateKey({ finder: 'knip', kind: 'export', file: 'src/x.ts', name }),
+  finder: 'knip',
+  kind: 'export',
+  name,
+  file: 'src/x.ts',
+  line: 1,
+  confidence: 100,
+  evidence: `src/x.ts:1: unused export '${name}'`,
+});
+
+test('an export whose code stays in its file is committed as no longer exported, and a deleted one as removed', async () => {
+  const dir = workRepo({ ...FILES, ...TS });
+  const local = knipCand('LOCAL');
+  const gone = knipCand('GONE');
+  withFake({
+    cleaner: [
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export const LOCAL', to: 'const LOCAL' }] },
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export const GONE = 2;\n', to: '' }] },
+    ],
+  });
+  const res = await run(dir, { candidates: [local, gone], find: finder([local, gone], [gone], []) });
+  assert.deepEqual(res.commits.map((c) => [c.candidate.name, c.change]), [['LOCAL', 'unexported'], ['GONE', 'removed']]);
+  // GONE_TOO still holds GONE as part of a longer name; that is not a use of GONE.
+  assert.deepEqual(git(dir, 'log', '--format=%s', '-2').split('\n'), ['Remove GONE', 'Stop exporting LOCAL']);
+});
+
+test('a deleted export whose name still shows up in its file, in a call or a comment, is committed as removed', async () => {
+  const source = [
+    'export function parse(text: string) {',
+    '  return JSON.parse(text);',
+    '}',
+    '/** Config holds the settings. */',
+    'export type Config = { a: number };',
+    'const read = (s: string) => JSON.parse(s);',
+    '// Config used to be read here.',
+    'export const QUIET = 1;',
+    'console.log(read);',
+    '',
+  ].join('\n');
+  const dir = workRepo({ ...FILES, 'src/x.ts': source });
+  const parse = knipCand('parse');
+  const config = { ...knipCand('Config'), kind: 'type', key: candidateKey({ finder: 'knip', kind: 'type', file: 'src/x.ts', name: 'Config' }) };
+  const quiet = knipCand('QUIET');
+  withFake({
+    cleaner: [
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export function parse(text: string) {\n  return JSON.parse(text);\n}\n', to: '' }] },
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export type Config = { a: number };\n', to: '' }] },
+      // Only the export goes, and nothing in the file uses QUIET: the code still stays.
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export const QUIET', to: 'const QUIET' }] },
+    ],
+  });
+  const res = await run(dir, { candidates: [parse, config, quiet], find: finder([parse, config, quiet], [], []) });
+  assert.deepEqual(res.commits.map((c) => [c.candidate.name, c.change]), [['parse', 'removed'], ['Config', 'removed'], ['QUIET', 'unexported']]);
+  assert.deepEqual(git(dir, 'log', '--format=%s', '-3').split('\n'), ['Stop exporting QUIET', 'Remove Config', 'Remove parse']);
 });

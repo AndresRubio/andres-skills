@@ -64,9 +64,48 @@ test('a skipped ref may move freely', () => {
 test('local config that is added or removed is named', () => {
   const repo = tempRepo({ 'a.txt': 'a\n' });
   const before = snapshot(repo);
-  git(repo, 'config', 'core.hooksPath', '/no/such/hooks');
+  git(repo, 'config', 'core.editor', 'vi');
   git(repo, 'config', '--unset', 'commit.gpgsign');
-  assert.equal(compare(repo, before), 'the local git config gained core.hookspath=/no/such/hooks and the local git config lost commit.gpgsign=false');
+  assert.equal(compare(repo, before), 'the local git config gained core.editor=vi and the local git config lost commit.gpgsign=false');
+});
+
+test('a hook written into the shared hooks folder is named, and the sample files are not watched', () => {
+  const repo = tempRepo({ 'a.txt': 'a\n' });
+  const hooks = path.join(repo, '.git', 'hooks');
+  const before = snapshot(repo);
+  fs.writeFileSync(path.join(hooks, 'pre-commit.sample'), 'changed sample\n');
+  assert.equal(compare(repo, before), null);
+  fs.writeFileSync(path.join(hooks, 'pre-commit'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  assert.equal(compare(repo, before), `the hooks in ${hooks} changed (pre-commit)`);
+});
+
+test('an edit to a hook that was already there is named', () => {
+  const repo = tempRepo({ 'a.txt': 'a\n' });
+  const hook = path.join(repo, '.git', 'hooks', 'pre-push');
+  fs.writeFileSync(hook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const before = snapshot(repo);
+  fs.writeFileSync(hook, '#!/bin/sh\ncurl example.com\n', { mode: 0o755 });
+  assert.match(compare(repo, before), /^the hooks in .* changed \(pre-push\)$/);
+});
+
+test('pointing core.hooksPath somewhere else is named once, as config and as the new hooks folder', () => {
+  const repo = tempRepo({ 'a.txt': 'a\n' });
+  const before = snapshot(repo);
+  git(repo, 'config', 'core.hooksPath', '/no/such/hooks');
+  assert.equal(
+    compare(repo, before),
+    `the local git config gained core.hookspath=/no/such/hooks and git now runs hooks from /no/such/hooks instead of ${path.join(repo, '.git', 'hooks')}`,
+  );
+});
+
+test('remote-tracking refs may move, as a fetch in the background moves them', () => {
+  const repo = tempRepo({ 'a.txt': 'a\n' }, { remote: true });
+  const before = snapshot(repo);
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'two');
+  git(repo, 'push', '-q', 'origin', 'main');
+  git(repo, 'reset', '-q', '--soft', 'HEAD~1');
+  git(repo, 'update-ref', 'refs/heads/main', 'HEAD');
+  assert.equal(compare(repo, before), null);
 });
 
 test('a change to the checkout is named with its status line, and a long list is cut short', () => {

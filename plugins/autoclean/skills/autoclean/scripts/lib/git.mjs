@@ -73,7 +73,10 @@ export function defaultBase(repoDir) {
 
 const MAX_WORKTREE_TRIES = 1000;
 
-export function createWorktree(repoDir, baseRef, date) {
+// Adds a worktree on a new branch autoclean/<date>, with -2, -3 and so on when that is taken.
+// onPlanned gets { path, branch } before `git worktree add` runs, so a caller can clean up a
+// half-made worktree after a timeout or a kill.
+export function createWorktree(repoDir, baseRef, date, { onPlanned = () => {} } = {}) {
   const name = path.basename(path.resolve(repoDir));
   const root = path.join(autocleanHome(), 'worktrees');
   fs.mkdirSync(root, { recursive: true });
@@ -84,17 +87,25 @@ export function createWorktree(repoDir, baseRef, date) {
     const branch = `autoclean/${date}${suffix}`;
     const wtPath = path.join(root, `${name}-${date}${suffix}`);
     if (refExists(repoDir, `refs/heads/${branch}`) || fs.existsSync(wtPath)) continue;
+    onPlanned({ path: wtPath, branch });
     git(repoDir, 'worktree', 'add', '--no-track', '-b', branch, wtPath, baseRef);
     return { path: wtPath, branch };
   }
   throw new GitError('git worktree add', `no free branch name for autoclean/${date}`, null);
 }
 
+// Returns what it did: { folderGone, deletedBranch }. A folder git doesn't know as this repo's
+// worktree stays where it is.
 export function removeWorktree(repoDir, wtPath, { deleteBranch = null } = {}) {
   // A folder that is already gone makes remove fail. Prune then clears its registration.
   run(repoDir, ['worktree', 'remove', '--force', wtPath]);
   git(repoDir, 'worktree', 'prune');
-  if (deleteBranch && refExists(repoDir, `refs/heads/${deleteBranch}`)) git(repoDir, 'branch', '-D', deleteBranch);
+  let deletedBranch = false;
+  if (deleteBranch && refExists(repoDir, `refs/heads/${deleteBranch}`)) {
+    git(repoDir, 'branch', '-D', deleteBranch);
+    deletedBranch = true;
+  }
+  return { folderGone: !fs.existsSync(wtPath), deletedBranch };
 }
 
 export function trackedFiles(dir) {

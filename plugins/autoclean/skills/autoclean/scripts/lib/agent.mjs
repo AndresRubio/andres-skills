@@ -1,8 +1,7 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { killGroup, minutes } from './proc.mjs';
+import { runAsync, minutes } from './proc.mjs';
 
 const PROMPTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../prompts');
 const CALL_TIMEOUT_MS = 20 * 60_000;
@@ -11,8 +10,14 @@ const WRITE_TOOLS = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
 const READ_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'];
 
 // The driver does all git work. A worktree shares refs, local config and hooks with the owner's
-// repo, so every git command that writes to them, or to the index, is denied too.
+// repo, so every git command that writes to them, or to the index, is denied too. The rules match
+// command prefixes, so git's options that come before the command (-C, -c, --git-dir,
+// --work-tree) are denied as well: with them, `git -C . push` would get past `git push`.
 export const DENIED = [
+  'Bash(git -C:*)',
+  'Bash(git -c:*)',
+  'Bash(git --git-dir:*)',
+  'Bash(git --work-tree:*)',
   'Bash(git commit:*)',
   'Bash(git push:*)',
   'Bash(git reset:*)',
@@ -122,60 +127,35 @@ function buildArgs(spec) {
   ];
 }
 
-// Runs one headless `claude -p` call, with the prompt on stdin. Never rejects: any failure
-// resolves { ok: false, error }, and costUsd is whatever the call reported (0 if nothing).
-// claude leads its own process group. On a timeout the whole group is killed, and since the call
-// reported nothing, it counts at its role's spending cap.
-export function callAgent(role, vars, { cwd, timeoutMs = CALL_TIMEOUT_MS }) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(result);
-    };
-    let child;
-    let timer;
-    try {
-      const spec = ROLES[role];
-      if (!spec) throw new Error(`unknown role ${role}`);
-      const prompt = renderPrompt(role, vars);
-      child = spawn('claude', buildArgs(spec), { cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
-      child.stdin.on('error', () => {});
-      child.stdin.end(prompt);
-    } catch (err) {
-      resolve({ ok: false, output: undefined, costUsd: 0, error: err.message });
-      return;
-    }
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (d) => { stdout += d; });
-    child.stderr.on('data', (d) => { stderr += d; });
-    timer = setTimeout(() => {
-      if (child.pid) killGroup(child.pid);
-      finish({ ok: false, output: undefined, costUsd: ROLES[role].budgetUsd, error: `claude call timed out after ${minutes(timeoutMs)}` });
-    }, timeoutMs);
-    child.on('error', (err) => finish({ ok: false, output: undefined, costUsd: 0, error: `could not run claude: ${err.message}` }));
-    child.on('close', (code) => {
-      let result;
-      try {
-        result = JSON.parse(stdout);
-      } catch {
-        finish({ ok: false, output: undefined, costUsd: 0, error: `claude printed non-JSON output (exit ${code}): ${(stderr || stdout).trim().slice(0, 500)}` });
-        return;
-      }
-      const costUsd = typeof result.total_cost_usd === 'number' ? result.total_cost_usd : 0;
-      if (result.is_error) {
-        const detail = Array.isArray(result.errors) && result.errors.length ? result.errors.join('; ') : result.result;
-        finish({ ok: false, output: undefined, costUsd, error: `${result.subtype ?? 'error'}: ${detail ?? ''}`.trim() });
-        return;
-      }
-      if (result.structured_output === undefined || result.structured_output === null) {
-        finish({ ok: false, output: undefined, costUsd, error: 'claude result had no structured_output' });
-        return;
-      }
-      finish({ ok: true, output: result.structured_output, costUsd });
-    });
-  });
+// Runs one headless `claude -p` call, with the prompt on stdin. Never rejects except with
+// Stopped: any other failure resolves { ok: false, error }, and costUsd is whatever the call
+// reported (0 if nothing). claude leads its own process group. On a timeout the whole group is
+// killed, and since the call reported nothing, it counts at its role's spending cap.
+export async function callAgent(role, vars, { cwd, timeoutMs = CALL_TIMEOUT_MS }) {
+  const spec = ROLES[role];
+  if (!spec) return { ok: false, output: undefined, costUsd: 0, error: `unknown role ${role}` };
+  let prompt;
+  try {
+    prompt = renderPrompt(role, vars);
+  } catch (err) {
+    return { ok: false, output: undefined, costUsd: 0, error: err.message };
+  }
+  const res = await runAsync('claude', buildArgs(spec), { cwd, timeoutMs, input: prompt });
+  if (res.timedOut) return { ok: false, output: undefined, costUsd: spec.budgetUsd, error: `claude call timed out after ${minutes(timeoutMs)}` };
+  if (res.error) return { ok: false, output: undefined, costUsd: 0, error: `could not run claude: ${res.error.message}` };
+  let result;
+  try {
+    result = JSON.parse(res.stdout);
+  } catch {
+    return { ok: false, output: undefined, costUsd: 0, error: `claude printed non-JSON output (exit ${res.status}): ${(res.stderr || res.stdout).trim().slice(0, 500)}` };
+  }
+  const costUsd = typeof result.total_cost_usd === 'number' ? result.total_cost_usd : 0;
+  if (result.is_error) {
+    const detail = Array.isArray(result.errors) && result.errors.length ? result.errors.join('; ') : result.result;
+    return { ok: false, output: undefined, costUsd, error: `${result.subtype ?? 'error'}: ${detail ?? ''}`.trim() };
+  }
+  if (result.structured_output === undefined || result.structured_output === null) {
+    return { ok: false, output: undefined, costUsd, error: 'claude result had no structured_output' };
+  }
+  return { ok: true, output: result.structured_output, costUsd };
 }

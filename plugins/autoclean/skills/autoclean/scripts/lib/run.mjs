@@ -3,7 +3,7 @@ import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { selectCandidates } from './candidates.mjs';
 import { runFinders } from './finders.mjs';
-import { loadState, saveState, recordCandidate, isRecorded } from './state.mjs';
+import { autocleanHome, loadState, saveState, recordCandidate, isRecorded } from './state.mjs';
 import { runCommand } from './check.mjs';
 import {
   defaultBase, createWorktree, removeWorktree, trackedFiles, blobHash, resetHard, head, git, statusLines, unmergedAutocleanBranches,
@@ -13,6 +13,9 @@ import { snapshot, compare } from './guard.mjs';
 import { reviewCommits, keepPassing } from './review.mjs';
 import { prTitle, prBody, parseCandidateKeys, openAutocleanPr, closedUnmergedAutocleanPrs, deliver } from './pr.mjs';
 import { logLine } from './report.mjs';
+import { Stopped, letSignalsIn, stopRequested } from './proc.mjs';
+import { takeLock } from './lock.mjs';
+import { joinList, reviewerName } from './words.mjs';
 
 export const REPO_BUDGET_USD = 8;
 
@@ -59,8 +62,6 @@ function configText(dir) {
   }
 }
 
-const joinNames = (names) => (names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
-
 // A key is finder:kind:file:name. A file or a name may hold a colon, so the file is the shortest
 // prefix of the rest that exists at the base; with none, it is the first part.
 function candidateFromKey(key, hash) {
@@ -74,20 +75,51 @@ function candidateFromKey(key, hash) {
   return { key, finder, kind, file: rest[0], name: rest.slice(1).join(':') };
 }
 
+// Removes what a run that was killed outright left behind: its worktree, and its branch unless
+// the run had delivered it. It only touches a folder in autoclean's own worktree folder and a
+// branch under autoclean/, and logs what it found and did.
+function cleanLeftover(dir, leftover, log) {
+  if (!leftover?.path || !leftover.branch?.startsWith('autoclean/')) return;
+  const inside = path.relative(path.join(autocleanHome(), 'worktrees'), path.resolve(leftover.path));
+  if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) return;
+  const what = `the worktree ${leftover.path} and the branch ${leftover.branch}, left by an earlier run that did not finish`;
+  try {
+    const hadFolder = fs.existsSync(leftover.path);
+    const done = removeWorktree(dir, leftover.path, { deleteBranch: leftover.delivered ? null : leftover.branch });
+    const parts = [];
+    if (!hadFolder) parts.push('its worktree was already gone');
+    else parts.push(done.folderGone ? 'removed its worktree' : 'could not remove its worktree');
+    if (leftover.delivered) parts.push('kept its branch, which that run had delivered');
+    else parts.push(done.deletedBranch ? 'deleted its branch' : 'its branch was already gone');
+    log(`Cleaning up ${what}: ${parts.join(', ')}`);
+  } catch (err) {
+    log(`Could not clean up ${what}: ${err.message}`);
+  }
+}
+
 // One run on one repo, in the order of the spec's "One run on one repo". Never rejects: a crash
-// is status `error` with the message. The worktree is always removed, and the state saved.
+// is status `error` with the message, and a stop (Ctrl-C, SIGTERM) is status `stopped`. The
+// worktree is always removed, and the state saved.
 export async function runRepo(repoDir, { date, budgetUsd = REPO_BUDGET_USD } = {}) {
   const dir = path.resolve(repoDir);
   const repo = repoName(dir);
   const log = (line) => logLine(date, repo, line);
   const budget = { spent: 0, limit: budgetUsd };
-  const run = { state: null, worktree: null, delivered: false, recorded: [], fresh: [] };
+  const run = { state: null, worktree: null, delivered: false, recorded: [], fresh: [], lock: null };
 
   let ended;
   try {
-    ended = await steps({ dir, date, budget, log, run });
+    await letSignalsIn();
+    const taken = takeLock(dir);
+    if (taken.busy !== undefined) {
+      ended = { status: 'skipped-running', reason: `another autoclean run${taken.busy ? ` (process ${taken.busy})` : ''} is working on this repo` };
+    } else {
+      run.lock = taken.lock;
+      cleanLeftover(dir, taken.leftover, log);
+      ended = await steps({ dir, date, budget, log, run });
+    }
   } catch (err) {
-    ended = { status: 'error', reason: err.message };
+    ended = err instanceof Stopped ? { status: 'stopped', reason: err.message } : { status: 'error', reason: err.message };
   }
   if (run.worktree) {
     try {
@@ -103,6 +135,7 @@ export async function runRepo(repoDir, { date, budgetUsd = REPO_BUDGET_USD } = {
       log(`Could not save the state: ${err.message}`);
     }
   }
+  run.lock?.release();
   const result = { repo, status: ended.status, kept: ended.kept ?? [], recorded: run.recorded, spentUsd: budget.spent };
   for (const field of ['url', 'branch', 'reason']) if (ended[field]) result[field] = ended[field];
   log(`Status: ${result.status}${result.reason ? ` (${result.reason})` : ''}, about $${budget.spent.toFixed(2)} spent`);
@@ -113,8 +146,11 @@ async function steps({ dir, date, budget, log, run }) {
   log(`Run on ${dir}`);
   run.state = loadState(repoName(dir));
   const base = defaultBase(dir);
-  const hash = hashAt(dir, base.ref);
-  log(`Base: ${base.ref}`);
+  // Everything from here on uses the base commit, not its name: a fetch in the background can
+  // move origin/main while the run works.
+  const baseSha = git(dir, 'rev-parse', '--verify', `${base.ref}^{commit}`);
+  const hash = hashAt(dir, baseSha);
+  log(`Base: ${base.ref} at ${baseSha.slice(0, 7)}`);
 
   const record = (candidate, outcome, reason, { fromThisRun = true } = {}) => {
     recordCandidate(run.state, candidate, { outcome, reason, fileHash: hash(candidate.file), date });
@@ -146,14 +182,19 @@ async function steps({ dir, date, budget, log, run }) {
     // merged yet still holds its removals, and a new run would make them again.
     const open = unmergedAutocleanBranches(dir, base.ref);
     if (open.length > 0) {
-      const which = open.length === 1 ? `the branch ${open[0]} is` : `the branches ${joinNames(open)} are`;
+      const which = open.length === 1 ? `the branch ${open[0]} is` : `the branches ${joinList(open)} are`;
       return { status: 'skipped-open-branch', branch: open[0], reason: `${which} not merged into ${base.branch} yet` };
     }
   }
 
   // The finders run in the worktree, so they see the base the removals start from, not whatever
   // the owner's checkout holds. The config comes from the base too.
-  run.worktree = createWorktree(dir, base.ref, date);
+  createWorktree(dir, baseSha, date, {
+    onPlanned: (planned) => {
+      run.worktree = planned;
+      run.lock.setWorktree(planned);
+    },
+  });
   const wt = run.worktree.path;
   log(`Worktree ${wt} on branch ${run.worktree.branch}`);
   const config = loadConfig(wt);
@@ -161,7 +202,7 @@ async function steps({ dir, date, budget, log, run }) {
     log(`The .claude/autoclean.json in ${dir} differs from the one on ${base.ref}; this run uses the one on ${base.ref}`);
   }
   if (config.setup) {
-    const setup = runCommand(wt, config.setup);
+    const setup = await runCommand(wt, config.setup);
     if (!setup.ok) return { status: 'error', reason: `setup ${setup.timedOut ? 'timed out' : 'failed'}: ${lastLine(setup.output)}` };
   }
 
@@ -169,7 +210,7 @@ async function steps({ dir, date, budget, log, run }) {
   log(`Selected ${candidates.length} candidate${candidates.length === 1 ? '' : 's'}`);
   if (candidates.length === 0) return { status: 'nothing' };
 
-  const check = runCommand(wt, config.check);
+  const check = await runCommand(wt, config.check);
   // A check that formats files must not leave its edits for the first removal to commit.
   resetHard(wt, 'HEAD');
   if (!check.ok) {
@@ -177,8 +218,18 @@ async function steps({ dir, date, budget, log, run }) {
     return { status: 'base-failing', reason: `the check ${check.timedOut ? 'timed out' : 'fails'} on ${base.ref} before any change${detail ? `: ${detail}` : ''}` };
   }
 
-  const loop = await removeCandidates({ dir: wt, repoDir: dir, config, candidates, findCandidates: (d) => runFinders(d, config), budget, log });
-  for (const { candidate, outcome, reason } of loop.recorded) record(candidate, outcome, reason);
+  // Each outcome is recorded as it happens, so a stop in the middle of the loop keeps the ones
+  // before it and the next run doesn't pay for them again.
+  const loop = await removeCandidates({
+    dir: wt,
+    repoDir: dir,
+    config,
+    candidates,
+    findCandidates: (d) => runFinders(d, config),
+    budget,
+    log,
+    onRecord: ({ candidate, outcome, reason }) => record(candidate, outcome, reason),
+  });
   if (loop.commits.length === 0) {
     return { status: 'abandoned', reason: loop.stoppedForBudget ? 'the budget ran out before any removal' : 'no removal survived' };
   }
@@ -192,8 +243,8 @@ async function steps({ dir, date, budget, log, run }) {
   const owner = snapshot(dir, { skipRefs: [`refs/heads/${run.worktree.branch}`] });
   const review = await reviewCommits({ dir: wt, commits: loop.commits, budget });
   const changed = compare(dir, owner);
-  if (changed) throw new Error(`the reviewer calls changed the repo at ${dir}: ${changed}`);
-  if (head(wt) !== reviewedHead || statusLines(wt) !== reviewedStatus) return { status: 'abandoned', reason: 'a reviewer changed the branch' };
+  if (changed) throw new Error(`the repo at ${dir} changed while the reviewer calls ran: ${changed}`);
+  if (head(wt) !== reviewedHead || statusLines(wt) !== reviewedStatus) return { status: 'abandoned', reason: 'a reviewer changed the branch or the worktree' };
   removeCreated(wt, untracked, log, 'reviewers');
 
   const failures = new Map();
@@ -204,27 +255,31 @@ async function steps({ dir, date, budget, log, run }) {
     // A reviewer that left a commit out says nothing about it. Such a commit stays out of the
     // pull request but is tried again next run, unless some reviewer did fail it.
     if (list.every((f) => f.noVerdict)) {
-      drop(candidate, `no verdict from ${joinNames(list.map((f) => f.reviewer))}`);
+      drop(candidate, `no verdict from ${joinList(list.map((f) => reviewerName(f.reviewer)))}`);
       continue;
     }
-    const reason = list.map((f) => `${f.reviewer}: ${f.reason}`).join('; ');
+    const reason = list.map((f) => (f.noVerdict ? `${reviewerName(f.reviewer)} gave no verdict` : `${reviewerName(f.reviewer)} said "${f.reason.trim()}"`)).join('; ');
     log(`Remove ${candidate.name}: failed review (${reason})`);
     record(candidate, 'failed-review', reason);
   }
   if (!review.ok) return { status: 'abandoned', reason: `a reviewer call failed: ${review.errors.join('; ')}` };
 
-  const kept = keepPassing({ dir: wt, baseRef: base.ref, commits: loop.commits, failed: review.failed, config });
+  const kept = await keepPassing({ dir: wt, baseRef: baseSha, commits: loop.commits, failed: review.failed, config });
   for (const { candidate, reason } of kept.dropped) drop(candidate, reason);
   if (kept.status === 'abandoned') return { status: 'abandoned', reason: kept.reason };
   if (kept.kept.length === 0) return { status: 'abandoned', reason: 'no removal survived' };
 
   // The pull request lists exactly the commits between the base and the sha that is pushed.
   const last = kept.kept.at(-1).sha;
-  const onBranch = git(wt, 'rev-list', '--reverse', `${base.ref}..${last}`).split('\n').filter(Boolean);
+  const onBranch = git(wt, 'rev-list', '--reverse', `${baseSha}..${last}`).split('\n').filter(Boolean);
   if (onBranch.join(' ') !== kept.kept.map((k) => k.sha).join(' ')) {
     return { status: 'abandoned', reason: 'the branch does not hold exactly the commits that passed' };
   }
 
+  // The last point a stop can land before the push: from here to the end of the run nothing
+  // gives the signal handler a turn.
+  await letSignalsIn();
+  if (stopRequested()) throw new Stopped(stopRequested());
   const delivered = deliver({
     repoDir: dir,
     wtPath: wt,
@@ -232,10 +287,11 @@ async function steps({ dir, date, budget, log, run }) {
     baseBranch: base.branch,
     branch: run.worktree.branch,
     sha: last,
-    title: prTitle(kept.kept.map((k) => k.candidate)),
-    body: prBody({ kept: kept.kept, recorded: run.fresh, spentUsd: budget.spent }),
+    title: prTitle(kept.kept),
+    body: prBody({ kept: kept.kept, recorded: run.fresh, rebuilt: kept.rebuilt, spentUsd: budget.spent }),
   });
   run.delivered = true;
+  run.lock.markDelivered();
   log(delivered.kind === 'pr' ? `Opened ${delivered.url}` : `Kept the local branch ${delivered.branch}`);
   return delivered.kind === 'pr'
     ? { status: 'pr', url: delivered.url, kept: kept.kept }

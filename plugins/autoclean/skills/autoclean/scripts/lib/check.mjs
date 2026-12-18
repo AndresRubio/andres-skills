@@ -1,8 +1,7 @@
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { killGroup } from './proc.mjs';
+import { waitGroup } from './proc.mjs';
 
 const KEEP_LINES = 200;
 const READ_LIMIT_BYTES = 1024 * 1024;
@@ -24,25 +23,17 @@ function tail(file) {
 
 // Runs `sh -c command` in dir and waits for it. Output goes to a temp file rather than a pipe,
 // so a grandchild that keeps the output open can't hold up a timeout. The shell leads its own
-// process group, and on a timeout the whole group is killed.
-export function runCommand(dir, command, { timeoutMs = 20 * 60_000 } = {}) {
+// process group, and on a timeout or a stop the whole group is killed. Rejects only with Stopped.
+export async function runCommand(dir, command, { timeoutMs = 20 * 60_000 } = {}) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'autoclean-check-'));
   const logFile = path.join(scratch, 'output.log');
   const fd = fs.openSync(logFile, 'w');
   try {
-    const res = spawnSync('sh', ['-c', command], {
-      cwd: dir,
-      detached: true,
-      stdio: ['ignore', fd, fd],
-      timeout: timeoutMs,
-      killSignal: 'SIGKILL',
-    });
-    const timedOut = res.error?.code === 'ETIMEDOUT';
-    if (timedOut && res.pid) killGroup(res.pid);
+    const res = await waitGroup('sh', ['-c', command], { cwd: dir, stdout: fd, stderr: fd, timeoutMs });
     let output = tail(logFile);
-    if (res.error && !timedOut) output = `${output}\n${res.error.message}`.trim();
+    if (res.error) output = `${output}\n${res.error.message}`.trim();
     const code = res.status;
-    return { ok: !timedOut && code === 0, code, timedOut, output };
+    return { ok: !res.timedOut && !res.error && code === 0, code, timedOut: res.timedOut, output };
   } finally {
     fs.closeSync(fd);
     fs.rmSync(scratch, { recursive: true, force: true });
