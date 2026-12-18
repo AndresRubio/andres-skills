@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { isTestPath } from './config.mjs';
 
-const KIND_ORDER = ['import', 'variable', 'attribute', 'property', 'unreachable', 'method', 'function', 'class', 'export', 'type', 'file'];
+export const KIND_ORDER = ['import', 'variable', 'attribute', 'property', 'unreachable', 'method', 'function', 'class', 'export', 'type', 'file'];
 
 // Paths that are never touched, whatever the repo config says (docs are records, not code).
 export const NEVER_CANDIDATES = ['docs/**'];
