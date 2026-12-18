@@ -20,6 +20,8 @@ permissions:
   pull-requests: write
   id-token: write
   # For fix mode's read of a pull request's checks, the one read the session's own token cannot make.
+  # gh asks for the workflow run behind each check too, which needs actions: read.
+  actions: read
   checks: read
   statuses: read
 
