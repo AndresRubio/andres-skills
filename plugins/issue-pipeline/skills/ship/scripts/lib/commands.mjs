@@ -8,7 +8,8 @@ import { formatMarker, parseMarker, defaultRun } from './marker.mjs';
 import { lockStatus, PIPELINE_BOTS } from './lock.mjs';
 import { checkEligibility, LANES } from './eligibility.mjs';
 import { ghJson, ghText, isRepoSlug, fetchSplitParent, fetchIssue, fetchPr, fetchFixPr, currentRepo, fetchActiveRuns, fetchPrComments, postPrComment, postIssueComment } from './github.mjs';
-import { computeVerdict, formatVerdictBody, latestVerdict } from './verdict.mjs';
+import { computeVerdict, formatVerdictBody, latestVerdict, verdictHistory, revisionRounds } from './verdict.mjs';
+import { fixRunBudget } from './fix-runs.mjs';
 import { waitingFor, KEY_RE } from './runs.mjs';
 import { splitInto } from './split.mjs';
 import { gradeVerdict } from './grade.mjs';
@@ -128,6 +129,10 @@ function prNumber(value) {
   if (!/^\d+$/.test(value ?? '') || Number(value) < 1) throw new UsageError('--pr must be a positive integer');
   return Number(value);
 }
+function maxRuns(value) {
+  if (!/^\d+$/.test(value) || Number(value) < 1) throw new UsageError('--max must be a positive integer');
+  return Number(value);
+}
 
 function isInside(root, target) {
   const rel = path.relative(root, target);
@@ -181,6 +186,13 @@ export const COMMANDS = {
     const v = parse(argv, { repo: { type: 'string' }, pr: { type: 'string' }, head: { type: 'string' } });
     required(v, 'repo', 'pr', 'head');
     return latestVerdict(fetchPrComments(v.repo, prNumber(v.pr)), headSha(v.head)) ?? { verdict: null };
+  },
+  // Every head's newest verdict, oldest first, for the reviewer to read as data (review skill, Setup).
+  'verdict-history': (argv) => {
+    const v = parse(argv, { repo: { type: 'string' }, pr: { type: 'string' } });
+    required(v, 'repo', 'pr');
+    const comments = fetchPrComments(v.repo, prNumber(v.pr));
+    return { revisionRounds: revisionRounds(comments), verdicts: verdictHistory(comments) };
   },
   'verdict-status': (argv) => {
     const v = parse(argv, { repo: { type: 'string' }, pr: { type: 'string' }, head: { type: 'string' }, 'post-missing': { type: 'boolean' } });
@@ -319,6 +331,11 @@ export const COMMANDS = {
     const v = parse(argv, { 'issue-file': { type: 'string' }, 'ttl-hours': { type: 'string' }, now: { type: 'string' } });
     required(v, 'issue-file', 'ttl-hours');
     return lockStatus(readJson(v['issue-file']), { ttlHours: Number(v['ttl-hours']), now: v.now ? new Date(v.now) : new Date() });
+  },
+  'fix-runs': (argv) => {
+    const v = parse(argv, { 'issue-file': { type: 'string' }, max: { type: 'string' } });
+    required(v, 'issue-file', 'max');
+    return fixRunBudget(readJson(v['issue-file']), { max: maxRuns(v.max) });
   },
   issue: (argv) => {
     const v = parse(argv, { repo: { type: 'string' } }, 1);

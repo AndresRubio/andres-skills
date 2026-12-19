@@ -199,3 +199,51 @@ test('a branch behind its base takes it in before its checks are waited for', ()
   // And a merge state GitHub has not computed yet is still not acted on.
   assert.equal(decideReady({ pr: pr({ mergeable: 'UNKNOWN', mergeStateStatus: 'BEHIND', statusCheckRollup: reviewing }), config, verdict: null }).action, 'wait');
 });
+
+const important = { file: 'src/list.ts', line: 12, severity: 'Important', kind: 'unambiguous', problem: 'off by one', impact: 'last item hidden', correction: 'use <=' };
+const critical = { ...important, line: 30, severity: 'Critical', problem: 'criterion 2 is missing' };
+const minor = { ...important, line: 1, severity: 'Minor', problem: 'unused import' };
+const revision = { ...accepted, verdict: 'revision-needed', findings: [important, minor, critical] };
+const reviewFailed = (over = {}) => pr({ statusCheckRollup: [run('test', 'SUCCESS'), run('pipeline-review', 'FAILURE')], ...over });
+
+test('a revision-needed verdict gets a fix run for each of the first maxFixRounds heads that had one', () => {
+  assert.equal(config.maxFixRounds, 3);
+  for (const revisionRounds of [1, 2, 3]) {
+    assert.deepEqual(decideReady({ pr: reviewFailed(), config, verdict: revision, revisionRounds }), { action: 'fix', reason: 'review' }, `round ${revisionRounds}`);
+  }
+  // A caller that passes no count gets the decision it got before the cap existed.
+  assert.deepEqual(decideReady({ pr: reviewFailed(), config, verdict: revision }), { action: 'fix', reason: 'review' });
+});
+
+test('over maxFixRounds the review loop goes to the owner, with the reason, the cap and the findings that still block', () => {
+  const capped = decideReady({ pr: reviewFailed(), config, verdict: revision, revisionRounds: 4 });
+  assert.deepEqual(capped, { action: 'needs-decision', reason: 'review: fix round cap reached (maxFixRounds 3)', cap: { rounds: 4, max: 3 }, findings: [important, critical] });
+  assert.equal(decideReady({ pr: reviewFailed(), config, verdict: revision, revisionRounds: 9 }).action, 'needs-decision');
+  // A stale ready label goes, as on every other decision that is not green.
+  assert.equal(decideReady({ pr: reviewFailed({ labels: ['ready'] }), config, verdict: revision, revisionRounds: 4 }).removeReady, true);
+  // A green review check with a revision-needed comment takes the same path.
+  assert.equal(decideReady({ pr: pr(), config, verdict: revision, revisionRounds: 4 }).action, 'needs-decision');
+  // While the review of the head is still running, nothing is decided yet.
+  const pending = pr({ statusCheckRollup: [run('test', 'SUCCESS'), run('pipeline-review', null, 'QUEUED')] });
+  assert.equal(decideReady({ pr: pending, config, verdict: revision, revisionRounds: 4 }).action, 'wait');
+});
+
+test('the cap is the repository\'s maxFixRounds', () => {
+  const one = validateConfig({ tracker: { type: 'github' }, ciChecks: ['test'], maxFixRounds: 1 });
+  assert.equal(decideReady({ pr: reviewFailed(), config: one, verdict: revision, revisionRounds: 1 }).action, 'fix');
+  const capped = decideReady({ pr: reviewFailed(), config: one, verdict: revision, revisionRounds: 2 });
+  assert.deepEqual([capped.action, capped.reason, capped.cap], ['needs-decision', 'review: fix round cap reached (maxFixRounds 1)', { rounds: 2, max: 1 }]);
+});
+
+test('the round count changes nothing for a human decision, red CI or a conflict', () => {
+  const hd = decideReady({ pr: reviewFailed(), config, verdict: { ...accepted, verdict: 'human-decision-needed', findings: [judgment] }, revisionRounds: 9 });
+  assert.deepEqual(hd, { action: 'needs-decision', reason: 'review: human decision needed', findings: [judgment] });
+  assert.deepEqual(decideReady({ pr: reviewFailed(), config, verdict: null, revisionRounds: 9 }).reason, 'no verdict comment for this head SHA');
+  // The review job failed after it posted an accepted verdict: no revision was asked for on this head,
+  // so earlier rounds do not turn it into a capped one.
+  assert.deepEqual(decideReady({ pr: reviewFailed(), config, verdict: accepted, revisionRounds: 9 }), { action: 'fix', reason: 'review' });
+  const redCi = pr({ statusCheckRollup: [run('test', 'FAILURE'), run('pipeline-review', 'SUCCESS')] });
+  assert.deepEqual(decideReady({ pr: redCi, config, verdict: accepted, revisionRounds: 9 }), { action: 'fix', reason: 'ci', failing: ['test'] });
+  assert.deepEqual(decideReady({ pr: pr({ mergeable: 'CONFLICTING' }), config, verdict: accepted, revisionRounds: 9 }), { action: 'fix', reason: 'conflict' });
+  assert.deepEqual(decideReady({ pr: pr(), config, verdict: accepted, revisionRounds: 9 }), { action: 'ready' });
+});
