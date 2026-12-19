@@ -530,9 +530,32 @@ What changed on `main` after it, in 0.3.11 still:
 - Fix mode reads its pull request with the checks through `pipeline.mjs pr`, which uses `ISSUE_PIPELINE_CHECKS_TOKEN`. `pipeline-ship` sets it to `github.token` on the Claude step and gains `checks: read` and `statuses: read`, as `pipeline-ready` did in 0.3.10. Design in `docs/superpowers/specs/2026-12-18-fix-checks-token-amendment.md`.
 - Run 50412431646 showed that `gh`'s checks read also needs actions read, so `pipeline-ship` asks for `actions: read` too. That also settles part of what 0.3.10 left open: `pipeline-ready` reads checks only because its `actions: write` covers this. In that run the session also printed the checks token's length and its first four characters, `ghs_`, while it looked for the cause. That is only the token's type, the token expired with the job, and the log is a private artifact, but the run guard does not stop a session from printing an environment variable.
 
-The trial's spend so far is 7.75 dollars.
+### The fix run that worked, 2026-12-18 and 19
 
-Next, each at the owner's word: merge the actions read change, regenerate the private sandbox's workflows again, and start a fix run on pull request 35 with an owner reply on issue 15. Tag `issue-pipeline--v0.3.11` only once a fix run has worked in Actions. Then check that a fix run started by the `pipeline-fix` label works too, on a pull request opened after the last workflow change.
+Pull request 27 of this repository, which adds `actions: read`, went in as `026168a`. Pull request 38 of the private sandbox regenerated `pipeline-ship.yml` from it, squash-merged as `17ccc38`. An owner reply on issue 15 then started a fix run. Every run below cloned `026168a`: pull request 25 (0.3.12) reached `main` at 00:15 UTC, after them.
+
+| Time (UTC) | Run | What happened | Cost |
+|---|---|---|---|
+| 23:54 | `pipeline-ship` 50413997129 | read pull request 35 with its checks, took the lock, removed `pipeline-fix`, added screenshots 2 to 5 for the review's Important finding, fixed two deferred minors, ran stages 7 and 8 again, pushed head `b0498eb`, commented on the pull request and on issue 15 and released the lock. 65 turns in 224 seconds. Issue 15 lost `needs-decision` | 1.22 dollars |
+| 23:58 to 23:59 | `pipeline-review` 50414427106 and 50414542529 | cancelled by the next push: the fix run's own pushes, then the branch update below | not read |
+| 23:59 | `pipeline-ready` 50414583347 | found pull request 35 behind `main` (pull request 38 had moved it) and merged `main` into the branch with `PIPELINE_TOKEN`, as merge commit `4473a69` | none |
+| 00:00 | `pipeline-review` 50414738274 | `accepted` at head `4473a69` on `claude-fable-5-2`, with one Minor finding: the pull request description still described the head before the fix | 1.60 dollars |
+| 00:03 | `pipeline-ready` 50415114787 | commented on pull request 35 and added `ready` | none |
+
+One `pipeline-ready` run in between, 50414034156, failed because cloning the plugin from GitHub timed out after 300 seconds. It changed nothing, and the next runs passed.
+
+What it settled:
+
+- A fix run works in Actions on a private repository, from an owner reply on the issue through to `ready`. Pull request 35 waits for the owner's merge.
+- The end-of-run check, the reason codes and the kept session log found both missing permissions. Without the log the cause would still be unknown.
+
+What it found: fix mode never rewrote the pull request description, so the description still showed one screenshot, the old test count and a "Visual check needed" note. Pull request 29 of this repository fixed that in 0.3.12: fix mode now writes the body the way stage 9 does after its push, and applies it with `tracker:edit-pr-body`.
+
+At the owner's word on 2026-12-19, `026168a` was tagged `issue-pipeline--v0.3.11`, the code those runs used, and not `main`, which had 0.3.12 on it by then. Pull request 39 of the private sandbox regenerated its four workflows with the tag's own setup command and `--plugin-ref issue-pipeline--v0.3.11`, squash-merged as `a514820`. The sandbox no longer follows `main`.
+
+The trial cost 10.57 dollars in Actions, besides the two cancelled reviews and a 0.38 dollar local reproduction.
+
+Still open from it: a fix run started by the `pipeline-fix` label, on a pull request opened after the last workflow change.
 
 ## Version 0.3.12
 
@@ -542,11 +565,11 @@ Built on the branch `feat/review-loop-cap` on 2026-12-18, following `2026-12-18-
 
 The suite has 783 tests and `npm run check` passes, counted after `main` was merged into the branch on 2026-12-19 with the checks token change. Not yet run in Actions.
 
-Three things are unproven until a sandbox runs it: that the reviewer uses the history the way step 5 of its procedure now says, that the fix session runs `fix-runs` and obeys it, and that a reply after the cap starts a fix run that applies it. The cheapest proof of the cap is `"maxFixRounds": 1` in a sandbox's `pipeline.json` and a pull request whose review ends `revision-needed` on two heads. The checks token change is meant to cure the fix run that stopped before the lock in Actions (the 0.3.11 trial above), and this handoff records no fix run that has worked there since. Until one has, the second head has to be pushed by hand.
+Three things are unproven until a sandbox runs it: that the reviewer uses the history the way step 5 of its procedure now says, that the fix session runs `fix-runs` and obeys it, and that a reply after the cap starts a fix run that applies it. The cheapest proof of the cap is `"maxFixRounds": 1` in a sandbox's `pipeline.json` and a pull request whose review ends `revision-needed` on two heads. Fix runs work in Actions since the checks token change (the 0.3.11 trial above), so a sandbox trial can reach the second head on its own.
 
 Re-review of only the new diff was left out. It changes what an `accepted` verdict covers, so it is the owner's call, and the amendment lists what it would need. Also left out: the reviewer does not read the owner's replies, so a finding the owner wants left as it is comes back at the next head, after the cap and after a `human-decision-needed` verdict alike. The amendment says what a waiver that code checks would need.
 
-0.3.11 still has no tag. If this merges first, the next tag is `issue-pipeline--v0.3.12` and carries both versions.
+0.3.11 is tagged at `026168a`, before this merged. 0.3.12 also holds pull request 29's rewrite of the pull request description by fix mode. Tag `issue-pipeline--v0.3.12` once a sandbox trial has run the round cap and a fix run's new description; to run it, the private sandbox moves back to `--plugin-ref main` for the trial.
 
 ## Conventions this work followed
 
