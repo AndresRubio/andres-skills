@@ -98,6 +98,22 @@ class PostTest(RepoTest):
         self.assertIn("old.py:5 [P1]", reason)
         self.assertNotIn("P3", reason)
 
+    def test_the_folder_is_kept_so_test_files_are_known(self):
+        text = "const x = y as any;\n"
+        path = self.write("src/__tests__/helpers.ts", text)
+        self.assertIsNone(self.post("Write", file_path=path, content=text))
+        path = self.write("src/app/helpers.ts", text)
+        self.assertIn("src/app/helpers.ts:1 [T1]", self.post("Write", file_path=path, content=text))
+
+    def test_a_long_tracked_file_is_diffed_by_git(self):
+        body = "".join(f"x{k} = {k}\n" for k in range(6000))
+        self.write("long.py", body)
+        git(self.repo, "add", "long.py")
+        git(self.repo, "commit", "-qm", "long")
+        text = body + WEAK
+        path = self.write("long.py", text)
+        self.assertIn("long.py:6001 [P1]", self.post("Write", file_path=path, content=text))
+
     def test_files_that_are_not_checked(self):
         for name in ("notes.md", "node_modules/pkg/index.js", "tests/fixtures/bad.py", "data.json"):
             path = self.write(name, SWALLOW)
@@ -207,6 +223,30 @@ class CommitTest(RepoTest):
         self.write("new.py", CLEAN)
         self.assertIn("new.py:3", self.decide('git commit -m "add"'))
 
+    def test_slop_ok_inside_the_message_is_no_prefix(self):
+        self.stage("new.py", SWALLOW)
+        self.assertIn("new.py:3", self.decide('git commit -m "do not use SLOP_OK=1 here"'))
+        self.assertIsNone(self.decide('GIT_AUTHOR_NAME=t SLOP_OK=1 git commit -m "two prefixes"'))
+
+    def test_a_renamed_file_brings_no_new_lines(self):
+        os.makedirs(os.path.join(self.repo, "moved"))
+        git(self.repo, "mv", "old.py", "moved/renamed.py")
+        self.assertIsNone(self.decide('git commit -m "move"'))
+
+    def test_a_renamed_file_is_still_read_for_what_it_gains(self):
+        git(self.repo, "mv", "old.py", "renamed.py")
+        self.write("renamed.py", SWALLOW + "# ... existing code ...\n")
+        reason = self.decide('git commit -am "move and edit"')
+        self.assertIn("renamed.py:5 [G1 strong]", reason)
+        self.assertNotIn("renamed.py:3", reason)
+
+    def test_a_diff_git_cannot_make_lets_the_file_through(self):
+        self.stage("old.py", SWALLOW + "y = 2\n")
+        with open(os.path.join(self.repo, ".git", "info", "attributes"), "w") as f:
+            f.write("*.py diff=boom\n")
+        git(self.repo, "config", "diff.boom.textconv", "false")
+        self.assertIsNone(self.decide('git commit -m "touch old"'))
+
     def test_it_lets_the_commit_through_when_it_cannot_tell(self):
         self.stage("new.py", SWALLOW)
         with tempfile.TemporaryDirectory() as folder:
@@ -254,6 +294,10 @@ class DiffAndFileTest(RepoTest):
         git(self.repo, "commit", "-qm", "big")
         self.write("big.py", f"def route(x):\n{ladder}    log(x)\n    return -1\n")
         self.assertEqual("", self.run_mode("diff").stdout)
+
+    def test_diff_reads_a_renamed_file_as_old_lines(self):
+        git(self.repo, "mv", "old.py", "renamed.py")
+        self.assertEqual((0, ""), (self.run_mode("diff").returncode, self.run_mode("diff").stdout))
 
     def test_diff_with_nothing_changed_and_outside_a_repository(self):
         self.assertEqual(0, self.run_mode("diff").returncode)

@@ -136,7 +136,10 @@ def _swallowed(tree, source):
                 or (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
                     and statement.value.value is ...))
     for _, handler in _handlers(tree):
-        if _catches_all(handler) and all(idle(s) for s in handler.body):
+        if not (_catches_all(handler) and all(idle(s) for s in handler.body)):
+            continue
+        # A comment in the handler says why the error is dropped, as in an empty catch block.
+        if not any(source.comments[handler.lineno - 1:handler.end_lineno]):
             yield Hit(handler.lineno, handler.end_lineno)
 
 
@@ -277,7 +280,8 @@ RULES = [
          "a (value, error) pair returned and tested by hand. Raise an exception and let the "
          "caller catch it.", _with_tree(_error_tuples)),
     Rule("P3", True, PYTHON,
-         "every exception is caught and dropped. Catch the one you expect, or let it raise.",
+         "every exception is caught and dropped. Catch the one you expect or let it raise, or "
+         "say in a comment in the handler why it is safe to drop.",
          _with_tree(_swallowed)),
     Rule("P4", False, PYTHON,
          "every exception becomes a fixed return value, so a real failure looks like an empty "

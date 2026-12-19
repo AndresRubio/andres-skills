@@ -14,27 +14,31 @@ from collections import namedtuple
 # line: the markers that start a comment running to the end of the line.
 # block: (start, end) pairs of comments that can span lines.
 # quotes: one-line string delimiters. long: string delimiters that can span lines.
-# word_hash: `#` starts a comment only at the start of a word, as in shell (`$#` is code).
-Syntax = namedtuple("Syntax", "line block quotes long word_hash", defaults=(False,))
+# raw: (start, end) pairs of strings that span lines and know no escapes.
+# shell: `#` starts a comment only at the start of a word (`$#` is code), and a heredoc's
+# body is a string.
+Syntax = namedtuple("Syntax", "line block quotes long raw shell", defaults=((), False))
 
 C_STYLE = Syntax(("//",), (("/*", "*/"),), ('"', "'"), ())
+TEXT_BLOCKS = C_STYLE._replace(long=('"""',))
 SYNTAX = {
     "python": Syntax(("#",), (), ('"', "'"), ('"""', "'''")),
     "typescript": Syntax(("//",), (("/*", "*/"),), ('"', "'"), ("`",)),
     "javascript": Syntax(("//",), (("/*", "*/"),), ('"', "'"), ("`",)),
-    "shell": Syntax(("#",), (), ('"', "'"), (), True),
+    "shell": Syntax(("#",), (), ('"', "'"), (), shell=True),
     "go": Syntax(("//",), (("/*", "*/"),), ('"', "'"), ("`",)),
     # A lifetime (`'a`) would read as an open string, so single quotes are left as code.
-    "rust": Syntax(("//",), (("/*", "*/"),), ('"',), ()),
-    "java": C_STYLE,
-    "kotlin": C_STYLE,
-    "swift": C_STYLE,
+    "rust": Syntax(("//",), (("/*", "*/"),), ('"',), (), raw=(('r#"', '"#'),)),
+    "java": TEXT_BLOCKS,
+    "kotlin": TEXT_BLOCKS,
+    "swift": TEXT_BLOCKS,
     "c": C_STYLE,
-    "csharp": C_STYLE,
+    "csharp": TEXT_BLOCKS,
     "ruby": Syntax(("#",), (), ('"', "'"), ()),
     "php": Syntax(("//", "#"), (("/*", "*/"),), ('"', "'"), ()),
     "sql": Syntax(("--",), (("/*", "*/"),), ("'", '"'), ()),
 }
+HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
 
 EXTENSIONS = {
     ".py": "python", ".pyi": "python",
@@ -105,21 +109,52 @@ def _string_end(text, start, quote, one_line):
     return n, False
 
 
+def _heredoc(text, at):
+    """The span of the heredoc body whose mark sits at `at`, or None when `<<` is no
+    heredoc (a here-string, a shift). The rest of the mark's own line is not scanned."""
+    opened = None if text.startswith("<<<", at) else HEREDOC.match(text, at)
+    if not opened:
+        return None
+    body = text.find("\n", opened.end()) + 1
+    if body == 0:
+        return None
+    closing = re.compile(r"^\t*" + re.escape(opened.group(2)) + r"[ \t]*$", re.MULTILINE).search(text, body)
+    end = closing.start() if closing else len(text)
+    return "s", body, end, end
+
+
+def _comment(text, at, marker, syntax):
+    """The span of the comment `marker` opens at `at`, or None when it is code after all:
+    a marker behind a backslash (an escaped slash and a star in a regex), or a shell `#`
+    inside a word."""
+    if text[at - 1:at] == "\\" or (syntax.shell and at > 0 and not text[at - 1].isspace()):
+        return None
+    closer = dict(syntax.block).get(marker, "\n")
+    end = text.find(closer, at + len(marker))
+    if end == -1:
+        end = len(text)
+    elif closer != "\n":
+        end += len(closer)
+    return "m", at, end, end
+
+
 def _span(text, at, marker, syntax):
     """(kind, first offset of that kind, offset past it, where to scan on) for the comment
     or string that `marker` opens at `at`. None when the marker is code after all."""
-    n, inside = len(text), at + len(marker)
-    closer = dict(syntax.block).get(marker)
-    if closer:
-        end = text.find(closer, inside)
-        end = n if end == -1 else end + len(closer)
-        return "m", at, end, end
-    if marker in syntax.line:
-        if syntax.word_hash and at > 0 and not text[at - 1].isspace():
-            return None
-        end = text.find("\n", at)
-        end = n if end == -1 else end
-        return "m", at, end, end
+    inside = at + len(marker)
+    if marker in syntax.line or marker in dict(syntax.block):
+        return _comment(text, at, marker, syntax)
+    if marker == "<<":
+        return _heredoc(text, at)
+    raw_closer = dict(syntax.raw).get(marker)
+    if raw_closer:
+        end = text.find(raw_closer, inside)
+        return ("s", inside, len(text), len(text)) if end == -1 else ("s", inside, end, end + len(raw_closer))
+    if marker == "`" and text.startswith("`", inside):
+        # Two or more backticks in a row are a Markdown fence named in a regex, or an empty
+        # template. Read as quotes, an odd run would turn the rest of the file inside out.
+        past = at + len(text[at:]) - len(text[at:].lstrip("`"))
+        return "c", at, at, past
     end, closed = _string_end(text, inside, marker, one_line=marker not in syntax.long)
     return "s", inside, end - len(marker) if closed else end, end
 
@@ -128,7 +163,8 @@ def classify(text, syntax):
     """One letter per character of `text`: c for code, s for the inside of a string, m for
     a comment (its markers included). Newlines are always c, so every view keeps its lines."""
     kinds = ["c"] * len(text)
-    markers = [b[0] for b in syntax.block] + list(syntax.line) + list(syntax.long) + list(syntax.quotes)
+    markers = ([b[0] for b in syntax.block] + [r[0] for r in syntax.raw] + list(syntax.line)
+               + list(syntax.long) + list(syntax.quotes) + (["<<"] if syntax.shell else []))
     starts = re.compile("|".join(re.escape(m) for m in sorted(markers, key=len, reverse=True)))
     at = 0
     while (found := starts.search(text, at)):

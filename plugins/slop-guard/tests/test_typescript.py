@@ -41,6 +41,10 @@ class EmptyCatchTest(unittest.TestCase):
                      'const s = "catch (e) {}";\n'):
             self.assertEqual([], lines("T2", "a.ts", text), text)
 
+    def test_a_method_named_catch_is_no_catch_clause(self):
+        for text in ("const fake = { then() {}, catch() {} };\n", "class Thenable { catch(onRejected) {} }\n"):
+            self.assertEqual([], lines("T2", "a.ts", text), text)
+
     def test_the_promise_form_is_the_weak_rule(self):
         text = "p.catch(() => {});\nq.catch((e) => {});\nr.catch(_ => {});\n"
         self.assertEqual([], lines("T2", "a.ts", text))

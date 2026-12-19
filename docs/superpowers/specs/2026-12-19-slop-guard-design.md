@@ -252,6 +252,26 @@ Two more differences from the text above:
 - The lines an edit adds are worked out from the tool's input alone. For Edit and MultiEdit the old and new strings are compared line by line and the new string is found in the file. For Write the file is compared with HEAD. The patch in the hook's payload is not read, so the mod doesn't depend on a field the hook documentation doesn't promise.
 - `scripts/check-mods.sh` refused any mod whose files name a `@ts-` comment. That rule is about TypeScript mods, so it now applies to them only.
 
+### After an independent review
+
+A reviewer tried to break the strong rules on realistic code before the pull request was merged. It found no blocker and these faults, all fixed with a test each:
+
+- A `git mv` of a file was refused for the lines the file already had, because git showed the new path as wholly added. A line that a file removed by the same change already had no longer counts, on commit and in `diff`.
+- When git could not make the diff in a repository that has commits, the whole file was checked, so old lines could refuse a commit. Those files are now let through. A whole file is read only when it is new or the repository has no commit yet.
+- G1 still read honest comments as placeholders: a spread in a doc comment (`...rest props are forwarded`), "Existing keys are left unchanged", "The payload is truncated for brevity before logging". The stand-in word now needs a space after the ellipsis, and the other shapes need a word for code (code, imports, methods and the like) and take the whole comment.
+- G2 flagged "Here is the new state after the reducer runs". The phrase now needs a noun such as code, version or function after it. A bare "I fixed" has to open the comment, since warhammer writes "(I fixed, OLD-77)" about a column named I.
+- G3 flagged a sentence that names a directive, and a `# type: ignore` followed by a second comment giving the reason. The directive now has to open the comment, and a comment after it counts as the reason.
+- T2 flagged a method named `catch` with an empty body, common in test doubles. A catch clause now has to follow a closing brace.
+- P3 flagged a catch-all with a comment saying why, which T2 allows. Both now accept a comment inside the handler.
+- The scanner read `/*` inside a JavaScript regex as the start of a comment, three backticks in a regex as an open template, and the body of a shell heredoc as shell. Each could turn later lines inside out. It also now knows `"""` text blocks in Java, Kotlin, Swift and C#, and Rust's `r#"` strings.
+- A Write to a long tracked file compared it with HEAD in Python, which took over a second on a 3,400-line file. Git does that diff now.
+- `SLOP_OK=1` anywhere in the command passed the commit, a message that mentions it included. It has to stand in front of the `git commit`.
+- On write, the folder was dropped from the path, so a file under `__tests__/` was not known as a test file.
+
+The same review found comments the strong rules missed, now caught: "rest of code", "(existing code)", "... keep existing code", "Keep the rest unchanged", and chat residue written with a curly apostrophe.
+
+Known and left: an Edit whose new text also appears elsewhere in the file reports those other places too, which only affects the advice on write. On Python 3.9, which macOS ships, a file that uses `match` does not parse, so the Python rules skip it and the comment rules still run.
+
 P8 keeps the limits of complexity 10 and 60 lines, which the owner has not confirmed. They are two constants at the top of `hooks/rules/python_ast.py`.
 
 Not done: the line in the `software-factory` skill's audit table pointing at this mod. The skill is not on main yet.

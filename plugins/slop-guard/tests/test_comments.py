@@ -13,7 +13,9 @@ class PlaceholderTest(unittest.TestCase):
         for comment in ("... existing code ...", "... rest of the file", "...", "rest of the code remains unchanged",
                         "The rest of the function stays the same.", "existing imports here", "existing code...",
                         "other methods unchanged", "implementation goes here", "Add your code here",
-                        "previous handlers omitted", "omitted for brevity"):
+                        "previous handlers omitted", "omitted for brevity", "rest of code", "(existing code)",
+                        "[existing code]", "... keep existing code", "... (omitted)", "Keep the rest unchanged",
+                        "existing code"):
             self.assertEqual([2], lines("G1", "a.py", py(comment)), comment)
 
     def test_flags_in_typescript_and_a_unicode_ellipsis(self):
@@ -26,8 +28,15 @@ class PlaceholderTest(unittest.TestCase):
                         "Other content stays ignored, and must not be read again until its stat changes.",
                         "Where the number sits in the file: stays the same when the file is renamed",
                         "Parse the rest of the file as YAML", "Keeps working with existing code paths",
-                        "The remaining retries are spent here, then the job fails loudly"):
+                        "The remaining retries are spent here, then the job fails loudly",
+                        "Existing keys are left unchanged.", "Previous versions are migrated here.",
+                        "The payload is truncated for brevity before logging.",
+                        "The rest of the row is unchanged.", "Other tests rely on this order"):
             self.assertEqual([], lines("G1", "a.py", py(comment)), comment)
+
+    def test_a_spread_in_a_doc_comment_is_no_placeholder(self):
+        text = "/**\n * ...rest props are forwarded to the root element.\n *   ...existing,\n */\nconst a = 1;\n"
+        self.assertEqual([], lines("G1", "a.ts", text))
 
     def test_ellipsis_literal_is_code(self):
         self.assertEqual([], lines("G1", "a.py", "def f():\n    ...\n"))
@@ -40,12 +49,16 @@ class ChatTest(unittest.TestCase):
     def test_flags(self):
         for comment in ("Here's the updated function", "I've added error handling", "as you requested",
                         "Per your feedback, this now retries", "You're absolutely right, fixed",
-                        "Let me know if you want more"):
+                        "Let me know if you want more", "Here" + chr(0x2019) + "s the updated function",
+                        "I" + chr(0x2019) + "ve updated the handler", "I added a null check as requested",
+                        "Hope this helps!"):
             self.assertEqual([2], lines("G2", "a.py", py(comment)), comment)
 
     def test_leaves_alone(self):
         for comment in ("Here is the cache the worker reads", "Retry as requested by the Retry-After header",
-                        "The right child is visited first"):
+                        "The right child is visited first", "Here is the new state after the reducer runs.",
+                        "I/O added to the queue is flushed last",
+                        "p.120: WS6, BS0, I4, A4. 200 pts (I fixed, OLD-77)."):
             self.assertEqual([], lines("G2", "a.py", py(comment)), comment)
 
 
@@ -56,7 +69,8 @@ class SuppressionTest(unittest.TestCase):
 
     def test_python_with_a_rule_or_a_reason_passes(self):
         for tail in ("# noqa: E402", "# noqa: E402 (the path line has to run first)", "# type: ignore[arg-type]",
-                     "# pragma: no cover - defensivo", "# pragma: no cover: closed set"):
+                     "# pragma: no cover - defensivo", "# pragma: no cover: closed set",
+                     "# type: ignore  # the stub package lacks this overload"):
             self.assertEqual([], lines("G3", "a.py", f"import x  {tail}\n"), tail)
 
     def test_typescript_flags(self):
@@ -71,6 +85,10 @@ class SuppressionTest(unittest.TestCase):
                         "// eslint-disable-next-line no-console -- this file is the CLI",
                         "// eslint-disable-next-line no-console, no-alert -- shown to the operator"):
             self.assertEqual([], lines("G3", "a.ts", f"{comment}\nconst a = 1;\n"), comment)
+
+    def test_a_sentence_that_names_a_directive_is_prose(self):
+        self.assertEqual([], lines("G3", "a.ts", "// We use @ts-expect-error instead of @ts-ignore here.\n"))
+        self.assertEqual([], lines("G3", "a.py", "x = 1  # a bare # noqa is refused by the hook\n"))
 
     def test_a_suppression_in_a_string_is_text(self):
         self.assertEqual([], lines("G3", "a.py", 'RULE = "# noqa"\n'))

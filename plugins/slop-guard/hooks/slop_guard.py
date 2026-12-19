@@ -26,7 +26,6 @@ read and splits them into code, strings and comments.
 import difflib
 import json
 import os
-import re
 import subprocess
 import sys
 
@@ -39,8 +38,9 @@ from rules import check_source, describe  # noqa: E402
 from source_text import Source, is_code_file, is_generated, language_of  # noqa: E402
 
 MAX_SHOWN = 8
-OK_PREFIX = re.compile(r"(?:^|\s)SLOP_OK=1\s")
+OK_WORD = "SLOP_OK=1"
 GIT_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+REMOVED = ("diff", "--no-renames", "--name-only", "--diff-filter=D", "-z")
 
 
 def report(findings):
@@ -101,7 +101,20 @@ def edited_lines(text, edits):
     return added
 
 
-def written_lines(tool_name, tool_input, text, before):
+def lines_since_head(path):
+    """The line numbers a tracked file has that HEAD's copy does not, asked of git, which
+    stays fast on a long file. Empty when git cannot say."""
+    full = os.path.realpath(path)
+    try:
+        top = git_top(os.path.dirname(full))
+        name = os.path.relpath(full, os.path.realpath(top))
+        lines = added_lines(top, [name], cached=False)
+    except GIT_ERRORS:
+        return set()
+    return set() if lines is None else lines.get(name, set())
+
+
+def written_lines(tool_name, tool_input, text, path, before):
     """The line numbers a Write, Edit or MultiEdit added to the file, or None when the
     whole file is new."""
     if tool_name == "Edit":
@@ -109,9 +122,15 @@ def written_lines(tool_name, tool_input, text, before):
     if tool_name == "MultiEdit":
         return edited_lines(text, [(e.get("old_string", ""), e.get("new_string", ""))
                                    for e in tool_input.get("edits", [])])
-    if before is None:
-        return None
-    return {k + 1 for k in new_lines(before.split("\n"), text.split("\n"))}
+    return None if before is None else lines_since_head(path)
+
+
+def shown_path(path, cwd):
+    """The path as findings name it: from the session's folder when the file is under it, so
+    the rules still see a `tests/` folder in it."""
+    full = os.path.abspath(path)
+    under = os.path.abspath(cwd) + os.sep if cwd else None
+    return full[len(under):] if under and full.startswith(under) else full
 
 
 def mode_post(payload):
@@ -125,31 +144,60 @@ def mode_post(payload):
     tool_name = payload.get("tool_name", "")
     # Only a whole-file write and the Python rule on function size need the old text.
     before = head_text(path) if tool_name == "Write" or language_of(path) == "python" else None
-    added = written_lines(tool_name, tool_input, text, before)
-    shown = os.path.basename(path)
-    findings = findings_for(shown, text, added, before)
+    added = written_lines(tool_name, tool_input, text, path, before)
+    findings = findings_for(shown_path(path, payload.get("cwd")), text, added, before)
     if not findings:
         return
     print(json.dumps({
         "decision": "block",
         "reason": (
-            f"slop-guard on {shown}: lines you just added break these rules. Fix them now, "
-            "or leave one that is deliberate and say why in your reply.\n" + report(findings)),
+            f"slop-guard on {os.path.basename(path)}: lines you just added break these rules. Fix "
+            "them now, or leave one that is deliberate and say why in your reply.\n" + report(findings)),
     }))
 
 
-def has_commit(cmd):
-    """Whether the command runs `git commit`. None when it cannot be scanned."""
+def commit_prefixes(cmd):
+    """The variable assignments in front of each `git commit` in the command, one list for
+    each commit. None when the command cannot be scanned."""
     steps = shell_steps(cmd)
     if steps is None:
         return None
+    prefixes = []
     for words in steps:
-        while words and ENV_WORD.match(words[0]):
-            words = words[1:]
-        call = words and git_call(words, ".")
+        count = next((k for k, word in enumerate(words) if not ENV_WORD.match(word)), len(words))
+        call = words[count:] and git_call(words[count:], ".")
         if call and call[1] == "commit":
-            return True
-    return False
+            prefixes.append(words[:count])
+    return prefixes
+
+
+def has_head(top):
+    try:
+        run_git(top, "rev-parse", "--verify", "--quiet", "HEAD")
+    except GIT_ERRORS:
+        return False
+    return True
+
+
+def moved_lines(top, takes_index, trees, rev="HEAD"):
+    """The lines, indent aside, of every code file the change removes. A moved or renamed
+    file is one path removed and another added, so its lines are in `rev` already however
+    git pairs the two. `trees` are the (folder, specs) whose working-tree deletions count."""
+    gone = git_names(top, *REMOVED, "--cached") if takes_index else []
+    for where, specs in trees:
+        gone += git_names(where, *REMOVED, rev, "--", *specs)
+    gone = [n for n in dict.fromkeys(gone) if is_code_file(os.path.join(top, n))]
+    texts = index_texts(top, gone, rev=rev)
+    return {line.strip() for text in texts.values() for line in text.split("\n")} - {""}
+
+
+def new_findings(found, texts, moved):
+    """`found` without the findings on a line that a removed file already had. `moved` is
+    called only when there is something to drop, since it asks git."""
+    if not found:
+        return found
+    old = moved()
+    return [f for f in found if texts[f.path].split("\n")[f.line - 1].strip() not in old]
 
 
 def scope_findings(where, takes_index, tree_specs, adds):
@@ -158,15 +206,19 @@ def scope_findings(where, takes_index, tree_specs, adds):
     cached = added_lines(files.top, files.index, cached=True)
     worked = added_lines(files.top, files.tree, cached=False)
     staged = index_texts(files.top, files.index)
-    found = []
+    # Without a HEAD every file is new. With one, a diff that cannot be read says nothing
+    # about what the commit adds, and those files are let through.
+    first_commit = not has_head(files.top)
+    found, texts = [], {}
     for name in files.new + files.tree + files.index:
         text = staged.get(name) if name in files.index else read(os.path.join(files.top, name))
-        if text is None:
-            continue
         lines = cached if name in files.index else worked
-        added = None if name in files.new or lines is None else lines.get(name, set())
-        found += findings_for(name, text, added, strong_only=True)
-    return found
+        whole = name in files.new or (lines is None and first_commit)
+        if text is None or (lines is None and not whole):
+            continue
+        texts[name] = text
+        found += findings_for(name, text, None if whole else lines.get(name, set()), strong_only=True)
+    return new_findings(found, texts, lambda: moved_lines(files.top, takes_index, files.trees))
 
 
 def deny(reason):
@@ -179,7 +231,8 @@ def deny(reason):
 
 def mode_commit(payload):
     cmd = (payload.get("tool_input") or {}).get("command", "")
-    if not isinstance(cmd, str) or not has_commit(cmd) or OK_PREFIX.search(cmd):
+    prefixes = commit_prefixes(cmd) if isinstance(cmd, str) else None
+    if not prefixes or any(OK_WORD in prefix for prefix in prefixes):
         return
     found = {}
     for scope in commit_scopes(cmd, payload):
@@ -207,16 +260,20 @@ def mode_diff(base):
         tracked, new = changed_code_files(top, base)
         lines = added_lines(top, tracked, cached=False, rev=base)
         before = index_texts(top, [n for n in tracked if language_of(n) == "python"], rev=base)
+        if lines is None:
+            raise ValueError(f"no diff against {base}")
+        found, texts = [], {}
+        for name in tracked + new:
+            text = read(os.path.join(top, name))
+            if text is None:
+                continue
+            texts[name] = text
+            added = None if name in new else lines.get(name, set())
+            found += findings_for(name, text, added, before.get(name))
+        found = new_findings(found, texts, lambda: moved_lines(top, False, [(top, [":/"])], rev=base))
     except GIT_ERRORS as exc:
         print(f"slop-guard: git cannot answer here: {exc}", file=sys.stderr)
         return 2
-    found = []
-    for name in tracked + new:
-        text = read(os.path.join(top, name))
-        if text is None:
-            continue
-        added = None if name in new or lines is None else lines.get(name, set())
-        found += findings_for(name, text, added, before.get(name))
     return print_findings(found)
 
 

@@ -16,7 +16,9 @@ NO_TYPE = re.compile(
 # `.catch(() => {})`, which is weak: dropping a rejection is a common way to say "best effort".
 # Both are matched with comments blanked, so a commented-out catch is no finding, and a body
 # that holds a comment says why the error is dropped and is not empty.
-EMPTY_CATCH = re.compile(r"(?<![.])\bcatch\s*(?:\([^(){}]*\))?\s*\{\s*\}")
+# A catch clause always follows the brace that closes its try, which a method named `catch`
+# does not.
+EMPTY_CATCH = re.compile(r"(?<=\})\s*catch\s*(?:\([^(){}]*\))?\s*\{\s*\}")
 EMPTY_REJECTION = re.compile(r"[.]catch\(\s*(?:async\s*)?(?:\([^(){}]*\)|[\w$]+)\s*=>\s*\{\s*\}\s*\)")
 
 
@@ -32,7 +34,8 @@ def _empty_body(pattern):
     def check(source):
         for match in pattern.finditer(source.code):
             if source.bare[match.start():match.end()] == match.group():
-                yield Hit(source.line_of(match.start()), source.line_of(match.end()))
+                at = match.start() + len(match.group()) - len(match.group().lstrip())
+                yield Hit(source.line_of(at), source.line_of(match.end()))
     return check
 
 

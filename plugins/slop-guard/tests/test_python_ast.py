@@ -120,6 +120,19 @@ class SwallowedTest(unittest.TestCase):
         ''')
         self.assertEqual([], lines("P3", "a.py", text))
 
+    def test_a_comment_in_the_handler_says_why(self):
+        text = code('''
+            class A:
+                def __del__(self):
+                    try:
+                        self.close()
+                    except Exception:
+                        # Destructors must not raise.
+                        pass
+        ''')
+        self.assertEqual([], lines("P3", "a.py", text))
+        self.assertEqual([], lines("P3", "a.py", "try:\n    run()\nexcept Exception:  # best effort\n    pass\n"))
+
     def test_a_change_to_the_body_counts_as_a_change_to_the_handler(self):
         text = "try:\n    run()\nexcept Exception:\n    pass\n"
         self.assertEqual([3], lines("P3", "a.py", text, added={4}))

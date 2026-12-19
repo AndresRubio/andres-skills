@@ -75,6 +75,31 @@ class SplitTest(unittest.TestCase):
         source = st.Source("a.sql", "select '--no' from t -- yes\n")
         self.assertEqual("-- yes", source.comments[0])
 
+    def test_a_slash_star_in_a_regex_opens_no_comment(self):
+        source = st.Source("a.ts", 'const a = url.replace(/\\/*$/, "");\nconst b = 1; // seen\n')
+        self.assertEqual("// seen", source.comments[1])
+        self.assertIn("const b = 1;", source.code)
+
+    def test_a_run_of_backticks_opens_no_template(self):
+        source = st.Source("a.ts", "const FENCE = /^```/;\nconst s = `\n// inside\n`;\nconst b = 1; // seen\n")
+        self.assertEqual(["", "", "", "", "// seen", ""], source.comments)
+
+    def test_a_heredoc_body_is_a_string(self):
+        text = "cat > conf.py <<'PY'\nimport x  # noqa\nPY\necho done # seen\ncat <<-EOF\n\t# inside\n\tEOF\nx=1 # also\n"
+        source = st.Source("a.sh", text)
+        self.assertEqual(["", "", "", "# seen", "", "", "", "# also", ""], source.comments)
+
+    def test_a_here_string_is_no_heredoc(self):
+        source = st.Source("a.sh", 'grep x <<< "$y" # seen\necho z # two\n')
+        self.assertEqual(["# seen", "# two", ""], source.comments)
+
+    def test_text_blocks_and_rust_raw_strings_span_lines(self):
+        quotes = '"' * 3
+        kotlin = st.Source("a.kt", f"val s = {quotes}\n// inside\n{quotes}\n// seen\n")
+        self.assertEqual(["", "", "", "// seen", ""], kotlin.comments)
+        rust = st.Source("a.rs", 'let s = r#"\n// inside\n"#;\n// seen\n')
+        self.assertEqual(["", "", "", "// seen", ""], rust.comments)
+
     def test_views_keep_the_line_count(self):
         text = 'a = """x\ny"""\n# c\n'
         source = st.Source("a.py", text)
