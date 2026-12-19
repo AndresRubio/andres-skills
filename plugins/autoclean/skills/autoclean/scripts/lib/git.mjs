@@ -120,6 +120,20 @@ export function blobHash(dir, file, ref = 'HEAD') {
   return run(dir, ['cat-file', '-t', hash]).stdout.trim() === 'blob' ? hash : null;
 }
 
+// The text of file as it is at ref, or null when ref has no such file.
+export function fileAt(dir, ref, file) {
+  if (run(dir, ['cat-file', '-e', `${ref}:${file}`]).status !== 0) return null;
+  return runChecked(dir, ['show', `${ref}:${file}`]);
+}
+
+// Every URL the repo's remotes name, for fetch or push, as its config writes them.
+export function remoteUrls(dir) {
+  const res = run(dir, ['config', '-z', '--get-regexp', '^remote\\..*\\.(url|pushurl)$']);
+  if (res.status === 1) return [];
+  if (res.status !== 0) throw new GitError('git config --get-regexp remote URLs', res.stderr || res.stdout, res.status);
+  return [...new Set(splitZ(res.stdout).map((entry) => entry.slice(entry.indexOf('\n') + 1)))];
+}
+
 export function head(dir) {
   return git(dir, 'rev-parse', 'HEAD');
 }

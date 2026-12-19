@@ -98,14 +98,30 @@ test('pointing core.hooksPath somewhere else is named once, as config and as the
   );
 });
 
-test('remote-tracking refs may move, as a fetch in the background moves them', () => {
+// Someone else pushes to the shared remote, so a fetch in the repo has something to bring in.
+function pushFromElsewhere(repo, branch) {
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'autoclean-other-'));
+  git(other, 'clone', '-q', git(repo, 'remote', 'get-url', 'origin'), '.');
+  git(other, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'elsewhere');
+  git(other, 'push', '-q', 'origin', `HEAD:refs/heads/${branch}`);
+}
+
+test('remote-tracking refs a fetch moves or creates are not a change', () => {
   const repo = tempRepo({ 'a.txt': 'a\n' }, { remote: true });
   const before = snapshot(repo);
-  git(repo, 'commit', '-q', '--allow-empty', '-m', 'two');
-  git(repo, 'push', '-q', 'origin', 'main');
-  git(repo, 'reset', '-q', '--soft', 'HEAD~1');
-  git(repo, 'update-ref', 'refs/heads/main', 'HEAD');
+  pushFromElsewhere(repo, 'main');
+  pushFromElsewhere(repo, 'new-branch');
+  git(repo, 'fetch', '-q', 'origin');
+  assert.notEqual(git(repo, 'rev-parse', 'refs/remotes/origin/main'), git(repo, 'rev-parse', 'main'));
   assert.equal(compare(repo, before), null);
+});
+
+test('a push from the repo is named, whichever form of git ran it', () => {
+  const repo = tempRepo({ 'a.txt': 'a\n' }, { remote: true });
+  const before = snapshot(repo);
+  git(repo, '--git-dir', path.join(repo, '.git'), 'push', '-q', 'origin', 'HEAD:refs/heads/sneaky');
+  const sha = git(repo, 'rev-parse', '--short=7', 'HEAD');
+  assert.equal(compare(repo, before), `a push moved refs/remotes/origin/sneaky to ${sha}`);
 });
 
 test('a change to the checkout is named with its status line, and a long list is cut short', () => {

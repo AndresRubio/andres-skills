@@ -79,10 +79,18 @@ function candidateFromKey(key, hash) {
 // the run had delivered it. It only touches a folder in autoclean's own worktree folder and a
 // branch under autoclean/, and logs what it found and did.
 function cleanLeftover(dir, leftover, log) {
-  if (!leftover?.path || !leftover.branch?.startsWith('autoclean/')) return;
-  const inside = path.relative(path.join(autocleanHome(), 'worktrees'), path.resolve(leftover.path));
-  if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) return;
+  if (!leftover?.path) return;
   const what = `the worktree ${leftover.path} and the branch ${leftover.branch}, left by an earlier run that did not finish`;
+  const inside = path.relative(path.join(autocleanHome(), 'worktrees'), path.resolve(leftover.path));
+  const why = !leftover.branch?.startsWith('autoclean/')
+    ? 'the branch is not an autoclean branch'
+    : inside === '' || inside.startsWith('..') || path.isAbsolute(inside)
+      ? "the folder is not inside autoclean's worktree folder"
+      : null;
+  if (why) {
+    log(`Left alone ${what}, since ${why}`);
+    return;
+  }
   try {
     const hadFolder = fs.existsSync(leftover.path);
     const done = removeWorktree(dir, leftover.path, { deleteBranch: leftover.delivered ? null : leftover.branch });

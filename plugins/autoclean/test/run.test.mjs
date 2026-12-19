@@ -494,6 +494,23 @@ test('a dead run\'s lock that names a folder outside autoclean\'s worktrees is l
   assert.equal(res.status, 'branch', res.reason);
   assert.equal(fs.existsSync(outside), true);
   assert.ok(autocleanBranches(repo).includes('autoclean/2026-12-11'));
+  const log = fs.readFileSync(path.join(home, 'runs', DATE, `${path.basename(repo)}.log`), 'utf8');
+  assert.match(log, /Left alone the worktree .* and the branch autoclean\/2026-12-11, left by an earlier run that did not finish, since the folder is not inside autoclean's worktree folder/);
+});
+
+test('a dead run\'s lock that names a branch outside autoclean/ is left alone and logged', async () => {
+  const repo = tempRepo(files());
+  onPath();
+  const left = path.join(home, 'worktrees', `${path.basename(repo)}-2026-12-11`);
+  git(repo, 'worktree', 'add', '-q', '-b', 'feature/mine', left, 'main');
+  const lock = lockFile(repo);
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, JSON.stringify({ pid: 2 ** 22 + 12345, startedAt: Date.now(), worktree: { path: left, branch: 'feature/mine' }, delivered: false }));
+  await runRepo(repo, { date: DATE });
+  assert.equal(fs.existsSync(left), true);
+  assert.match(git(repo, 'branch', '--list', 'feature/mine'), /feature\/mine/);
+  const log = fs.readFileSync(path.join(home, 'runs', DATE, `${path.basename(repo)}.log`), 'utf8');
+  assert.match(log, /Left alone the worktree .* and the branch feature\/mine, .*since the branch is not an autoclean branch/);
 });
 
 test('two repos with the same folder name never share a lock', async () => {

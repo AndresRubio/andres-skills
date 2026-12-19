@@ -10,6 +10,7 @@ import {
 } from '../skills/autoclean/scripts/lib/git.mjs';
 import { autocleanHome } from '../skills/autoclean/scripts/lib/state.mjs';
 import { tempRepo } from './helpers/repo.mjs';
+import { hungScript, untilStarted, goneSoon } from './helpers/hung.mjs';
 
 beforeEach(() => {
   process.env.AUTOCLEAN_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'autoclean-home-'));
@@ -423,33 +424,28 @@ test('showCommit returns the message and the patch', () => {
   assert.match(text, /-a$/m);
 });
 
-test('a git call past the time limit is killed, hooks and all, and throws saying it timed out', () => {
+test('a git call past the time limit is killed, hooks and all, and throws saying it timed out', async () => {
   const dir = tempRepo({ 'a.txt': 'a\n' });
   const pidFile = path.join(dir, '..', `${path.basename(dir)}-hook.pid`);
   // The hook leaves a grandchild that holds git's output open, which must not hold up the timeout.
-  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\nsleep 30 &\necho $! > "${pidFile}"\nsleep 30\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-commit'), hungScript(pidFile), { mode: 0o755 });
   write(dir, 'a.txt', 'b\n');
   stageAll(dir);
   const saved = gitLimits.timeoutMs;
-  gitLimits.timeoutMs = 3000;
-  const started = Date.now();
+  let started;
   try {
-    assert.throws(() => commit(dir, 's', 'b'), (err) => err instanceof GitError && /git commit .*timed out after 3000 ms/.test(err.message));
+    started = await untilStarted(pidFile, (limit) => {
+      // A commit killed partway leaves the index locked.
+      fs.rmSync(path.join(dir, '.git', 'index.lock'), { force: true });
+      gitLimits.timeoutMs = limit;
+      const timedOut = (err) => err instanceof GitError && /^git commit /.test(err.command) && err.message.includes(`timed out after ${limit} ms`);
+      assert.throws(() => commit(dir, 's', 'b'), timedOut);
+    });
   } finally {
     gitLimits.timeoutMs = saved;
   }
-  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
-  const pid = Number(read(path.dirname(pidFile), path.basename(pidFile)));
-  let alive = true;
-  for (let i = 0; i < 50 && alive; i++) {
-    try {
-      process.kill(pid, 0);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    } catch {
-      alive = false;
-    }
-  }
-  assert.equal(alive, false, 'the hook\'s grandchild is still running');
+  assert.ok(started.elapsedMs < started.limitMs + 7000, `took ${started.elapsedMs} ms`);
+  assert.equal(await goneSoon(started.pid), true, 'the hook\'s grandchild is still running');
 });
 
 test('untrackedFiles leaves out ignored files, and ignoredPaths lists them, a whole ignored directory once', () => {

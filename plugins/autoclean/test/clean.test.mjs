@@ -627,21 +627,22 @@ test('a new ignored symlink to a folder outside is removed without touching what
 });
 
 const TS = { 'src/x.ts': 'export const LOCAL = 1;\nexport const GONE = 2;\nexport const GONE_TOO = 3;\nconsole.log(LOCAL);\n' };
-const knipCand = (name) => ({
-  key: candidateKey({ finder: 'knip', kind: 'export', file: 'src/x.ts', name }),
+// line is the line knip reports the export on, in the file as it is at the base.
+const knipCand = (name, line, kind = 'export') => ({
+  key: candidateKey({ finder: 'knip', kind, file: 'src/x.ts', name }),
   finder: 'knip',
-  kind: 'export',
+  kind,
   name,
   file: 'src/x.ts',
-  line: 1,
+  line,
   confidence: 100,
   evidence: `src/x.ts:1: unused export '${name}'`,
 });
 
 test('an export whose code stays in its file is committed as no longer exported, and a deleted one as removed', async () => {
   const dir = workRepo({ ...FILES, ...TS });
-  const local = knipCand('LOCAL');
-  const gone = knipCand('GONE');
+  const local = knipCand('LOCAL', 1);
+  const gone = knipCand('GONE', 2);
   withFake({
     cleaner: [
       { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export const LOCAL', to: 'const LOCAL' }] },
@@ -668,9 +669,9 @@ test('a deleted export whose name still shows up in its file, in a call or a com
     '',
   ].join('\n');
   const dir = workRepo({ ...FILES, 'src/x.ts': source });
-  const parse = knipCand('parse');
-  const config = { ...knipCand('Config'), kind: 'type', key: candidateKey({ finder: 'knip', kind: 'type', file: 'src/x.ts', name: 'Config' }) };
-  const quiet = knipCand('QUIET');
+  const parse = knipCand('parse', 1);
+  const config = knipCand('Config', 5, 'type');
+  const quiet = knipCand('QUIET', 8);
   withFake({
     cleaner: [
       { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export function parse(text: string) {\n  return JSON.parse(text);\n}\n', to: '' }] },
@@ -682,4 +683,64 @@ test('a deleted export whose name still shows up in its file, in a call or a com
   const res = await run(dir, { candidates: [parse, config, quiet], find: finder([parse, config, quiet], [], []) });
   assert.deepEqual(res.commits.map((c) => [c.candidate.name, c.change]), [['parse', 'removed'], ['Config', 'removed'], ['QUIET', 'unexported']]);
   assert.deepEqual(git(dir, 'log', '--format=%s', '-3').split('\n'), ['Stop exporting QUIET', 'Remove Config', 'Remove parse']);
+});
+
+test('the label compares the reported line, so an inner declaration, a string or an export list is read right', async () => {
+  const source = [
+    'export const RED = 1;',
+    'function paint() {',
+    '  const RED = 2;',
+    '  return RED;',
+    '}',
+    "const note = 'const BLUE = 3;';",
+    'export const BLUE = 3;',
+    'export async function load() {',
+    '  return paint();',
+    '}',
+    'export const { left, right } = { left: 1, right: 2 };',
+    'const GREEN = 4;',
+    'export { GREEN };',
+    'console.log(note, load, left, right, GREEN);',
+    '',
+  ].join('\n');
+  const dir = workRepo({ ...FILES, 'src/x.ts': source });
+  const red = knipCand('RED', 1);
+  const blue = knipCand('BLUE', 7);
+  const load = knipCand('load', 8);
+  const left = knipCand('left', 11);
+  const green = knipCand('GREEN', 13);
+  withFake({
+    cleaner: [
+      // RED is deleted; the inner RED is another variable.
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export const RED = 1;\n', to: '' }] },
+      // BLUE is deleted; the string still holds the text of a declaration.
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export const BLUE = 3;\n', to: '' }] },
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export async function load', to: 'async function load' }] },
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export const { left, right }', to: 'const { left, right }' }] },
+      // GREEN leaves the export list; its declaration stays as it was.
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export { GREEN };\n', to: '' }] },
+    ],
+  });
+  const all = [red, blue, load, left, green];
+  const res = await run(dir, { candidates: all, find: finder(all, [], []) });
+  assert.deepEqual(
+    res.commits.map((c) => [c.candidate.name, c.change]),
+    [['RED', 'removed'], ['BLUE', 'removed'], ['load', 'unexported'], ['left', 'unexported'], ['GREEN', 'unexported']],
+  );
+});
+
+test('with no usable line from knip, the label looks for the item\'s own top-level declaration', async () => {
+  const source = 'export const FIRST = 1;\nexport const KEPT = 2;\nexport const DROPPED = 3;\nconsole.log(FIRST, KEPT);\n';
+  const dir = workRepo({ ...FILES, 'src/x.ts': source });
+  // knip gave no line, so the finder said line 1, which declares FIRST.
+  const kept = knipCand('KEPT', 1);
+  const dropped = knipCand('DROPPED', 1);
+  withFake({
+    cleaner: [
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export const KEPT', to: 'const KEPT' }] },
+      { output: REMOVED, edits: [{ file: 'src/x.ts', from: 'export const DROPPED = 3;\n', to: '' }] },
+    ],
+  });
+  const res = await run(dir, { candidates: [kept, dropped], find: finder([kept, dropped], [], []) });
+  assert.deepEqual(res.commits.map((c) => [c.candidate.name, c.change]), [['KEPT', 'unexported'], ['DROPPED', 'removed']]);
 });

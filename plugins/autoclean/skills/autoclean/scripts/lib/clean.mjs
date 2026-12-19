@@ -6,7 +6,7 @@ import { isTestPath } from './config.mjs';
 import { snapshot, compare } from './guard.mjs';
 import {
   head, stageTracked, resetHard, stagedFiles, unstagedPaths, untrackedFiles, ignoredPaths, trackedFiles,
-  restoreFromIndex, commit, writeTree, readTree, currentBranchRef,
+  restoreFromIndex, commit, writeTree, readTree, currentBranchRef, fileAt,
 } from './git.mjs';
 
 const MAX_FIXER_TRIES = 3;
@@ -100,26 +100,47 @@ function lastLine(text) {
 
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// Comments are dropped first, so a comment that names the item doesn't count as its declaration.
-const withoutComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|\s)\/\/.*$/gm, '$1');
+const lines = (text) => text.split('\n').map((line) => line.trimEnd());
 
-// What a commit did to its item: 'unexported' when knip reported an unused export and the file
-// still declares the name afterwards (the code stayed and only the export went), else 'removed'.
-// Worked out from the file, not from what the cleaner says it did. A use of the name elsewhere in
-// the file, such as JSON.parse for an export named parse, is not a declaration.
-function changeKind(dir, candidate) {
-  if (candidate.finder !== 'knip' || !['export', 'type'].includes(candidate.kind)) return 'removed';
-  let text;
-  try {
-    text = fs.readFileSync(path.join(dir, candidate.file), 'utf8');
-  } catch {
-    return 'removed';
-  }
-  const name = escapeRegExp(candidate.name);
-  const declaration = new RegExp(
-    `(^|[^\\w$.])(?:const|let|var|class|interface|type|enum|namespace|function\\s*\\*?)\\s+${name}(?![\\w$])`,
+// A line that starts a top-level declaration of name, export keyword gone: `const name`,
+// `async function name`, `abstract class name` and the like, with nothing before it.
+const declarationLine = (name) =>
+  new RegExp(
+    `^(?:declare\\s+)?(?:async\\s+)?(?:abstract\\s+)?(?:const\\s+enum|const|let|var|class|interface|type|enum|namespace|function\\s*\\*?)\\s+${escapeRegExp(name)}(?![\\w$])`,
   );
-  return declaration.test(withoutComments(text)) ? 'unexported' : 'removed';
+
+// What a commit did to its item: 'unexported' when the code stayed and only the export went,
+// else 'removed'. Worked out from the file, not from what the cleaner says it did, by comparing
+// one line. knip reports the line an export sits on; as it read at the base, that line starts
+// with `export`, and the item was only unexported when the file now holds the same line without
+// that keyword. When the reported line is in an export list (`export { a, b }`), or doesn't name
+// the item (knip gave no line), the line that matters is the item's own top-level declaration,
+// which must still be there with any export keyword gone. So a same-named declaration in an
+// inner scope, a string or comment that holds the name, or a call such as JSON.parse for an
+// export named parse never makes a deleted export look kept.
+function changeKind(dir, base, candidate) {
+  if (candidate.finder !== 'knip' || !['export', 'type'].includes(candidate.kind)) return 'removed';
+  const before = fileAt(dir, base, candidate.file);
+  let after;
+  try {
+    after = fs.readFileSync(path.join(dir, candidate.file), 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return 'removed';
+    throw err;
+  }
+  if (before === null) return 'removed';
+  const old = lines(before);
+  const now = new Set(lines(after));
+  const names = (line) => new RegExp(`(^|[^\\w$])${escapeRegExp(candidate.name)}($|[^\\w$])`).test(line);
+  const exportsDeclaration = (line) => /^\s*export\s+(?!default\b|\{|\*)/.test(line);
+  const reported = old[(candidate.line ?? 0) - 1];
+  const line =
+    reported !== undefined && names(reported) && exportsDeclaration(reported)
+      ? reported
+      : old.find((l) => declarationLine(candidate.name).test(l.replace(/^export\s+/, '')));
+  if (line === undefined) return 'removed';
+  const keyword = /^(\s*)export\s+(.*)$/.exec(line);
+  return now.has(keyword ? `${keyword[1]}${keyword[2]}` : line) ? 'unexported' : 'removed';
 }
 
 // Turns one candidate into a commit, or says why it didn't become one. It may leave the tree
@@ -180,7 +201,7 @@ async function removeOne(ctx, previous) {
   const fresh = found.find((c) => !known.has(c.key) && staged.has(c.file));
   if (fresh) return failed('failed-static', `the removal made ${fresh.name} in ${fresh.file} newly unused`);
 
-  const change = changeKind(dir, candidate);
+  const change = changeKind(dir, ctx.base, candidate);
   const subject = change === 'unexported' ? `Stop exporting ${candidate.name}` : `Remove ${candidate.name}`;
   const body = [candidate.evidence, `autoclean-key: ${candidate.key}`].filter(Boolean).join('\n\n');
   const committed = commit(dir, subject, body);
@@ -199,6 +220,8 @@ export async function removeCandidates({ dir, repoDir, config, candidates, findC
   const commits = [];
   const recorded = [];
   const ownRef = currentBranchRef(dir);
+  // The commit the candidates were found at, which their line numbers refer to.
+  const base = head(dir);
   let previous = await findCandidates(dir);
   for (const candidate of candidates) {
     if (noRoomFor(budget, 'cleaner')) {
@@ -207,7 +230,7 @@ export async function removeCandidates({ dir, repoDir, config, candidates, findC
     }
     const noted = head(dir);
     const say = (line) => log(`Remove ${candidate.name}: ${line}`);
-    const ctx = { dir, repoDir, ownRef, config, findCandidates, budget, say, candidate };
+    const ctx = { dir, repoDir, ownRef, base, config, findCandidates, budget, say, candidate };
     const result = await removeOne(ctx, previous);
     if (result.outcome === 'removed') {
       say(`committed ${result.sha.slice(0, 7)}${result.change === 'unexported' ? ' (export keyword only)' : ''}`);

@@ -148,3 +148,31 @@ test('SIGHUP with the output already closed still stops the run cleanly and writ
   const [day] = fs.readdirSync(path.join(home, 'runs'));
   assert.match(fs.readFileSync(path.join(home, 'runs', day, 'summary.md'), 'utf8'), /Stopped by a signal before it finished/);
 });
+
+// A real terminal, through a pseudo-terminal that the helper closes once the agent is running.
+// Without python3 the test is skipped, except in CI, where it must run.
+const HANGUP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'helpers/hangup.py');
+const hasPython = spawnSync('python3', ['--version']).status === 0;
+
+test(
+  'closing the terminal stops the run cleanly: exit 129, agent killed, worktree, branch and lock gone, summary written',
+  { skip: hasPython || process.env.CI ? false : 'needs python3 for a pseudo-terminal' },
+  () => {
+    const { repo, pidFile, home, env } = stuckRun();
+    const res = spawnSync('python3', [HANGUP, pidFile, '30', process.execPath, CLI, 'run', repo], { env, encoding: 'utf8' });
+    const claudePid = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : null;
+    try {
+      assert.ok(claudePid, `claude never started: ${res.stderr}`);
+      assert.deepEqual(JSON.parse(res.stdout), { exit: 129 }, res.stderr);
+      assert.equal(isAlive(claudePid), false);
+      assert.deepEqual(fs.readdirSync(path.join(home, 'worktrees')), []);
+      assert.equal(execFileSync('git', ['branch', '--list', 'autoclean/*'], { cwd: repo, encoding: 'utf8' }), '');
+      assert.deepEqual(fs.readdirSync(path.join(home, 'locks')), []);
+      const [day] = fs.readdirSync(path.join(home, 'runs'));
+      assert.match(fs.readFileSync(path.join(home, 'runs', day, 'summary.md'), 'utf8'), /Stopped by a signal before it finished/);
+    } finally {
+      // Only on a failure is the agent still there. It is killed by its process id.
+      if (claudePid && isAlive(claudePid)) process.kill(claudePid, 'SIGKILL');
+    }
+  },
+);

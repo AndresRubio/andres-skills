@@ -16,7 +16,7 @@ This is the first run of autoclean with real models, done on 2026-12-18 with Cla
 
 ## Commands
 
-Each attempt used a fresh copy of the fixture in a scratch folder, made into a git repo with a local test identity and no remote, so a run ends with a local branch. `AUTOCLEAN_HOME` pointed at a scratch folder so the real `~/.autoclean` stayed untouched. No `.claude/autoclean.json` was needed, since `run` does not look for one.
+Each attempt used a fresh copy of the fixture in a scratch folder, made into a git repo with a local test identity and no remote, so a run ends with a local branch. `AUTOCLEAN_HOME` pointed at a scratch folder so the real `~/.autoclean` stayed untouched. No `.claude/autoclean.json` was needed, since a run works without one.
 
 ```sh
 rsync -a --exclude .venv --exclude .pytest_cache --exclude __pycache__ plugins/autoclean/test/fixtures/py-app/ "$TMP/py-app/"
@@ -68,3 +68,9 @@ The rebuild was changed after this acceptance, in commit 327dc0d. A commit that 
 The costs are the list-price estimates the CLI reports in `total_cost_usd`. Claude Code runs on a subscription, so no money was charged; the figures show how much usage a run takes.
 
 The first run cost about $0.31, the second about $0.20, the third about $0.23, and the single fixer call about $0.04. The total for this acceptance was about $0.78.
+
+## Rerun on 2026-12-19
+
+The run was repeated with the same commands on 2026-12-19, after agent calls, the check, `setup` and the finders moved to processes the CLI can stop on a signal, and after agent calls got the git config that keeps them off the repo's remotes. It used Claude Code 2.1.317, uv 0.13.10 and Node 22.22.3.
+
+`find` listed the same three candidates. The run ended with status `branch` after 47 seconds and about $0.33, with two commits on `autoclean/2026-12-19`: `_old_format` removed, with the `monkeypatch` line and parameter taken out of `test_render_ignores_the_old_format` and its `render` assertion kept, and `unused_helper` removed in its own commit. `handle_export` was skipped for the same `getattr` reason. A run only reaches delivery once every reviewer call has answered, so all four reviewers ran and passed both commits; the log doesn't list passing verdicts. The worktree and the lock were gone afterwards, and `legacy_total` was untouched.

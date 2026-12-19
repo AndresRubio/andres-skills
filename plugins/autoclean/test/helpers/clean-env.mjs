@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 // Preload for the test run (see the "test" script in package.json).
 // In GitHub Actions, GITHUB_RUN_ID and friends are set, and library code reads them as defaults,
 // so tests that expect the marker "local" got a run URL.
@@ -34,3 +38,12 @@ const GIT_VARS = [
   'GIT_EDITOR',
 ];
 for (const name of GIT_VARS) delete process.env[name];
+
+// Git config passed through the environment would reach every git command the tests run.
+for (const name of Object.keys(process.env)) {
+  if (name === 'GIT_CONFIG_COUNT' || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name)) delete process.env[name];
+}
+
+// Every test file starts with a scratch autoclean home, so nothing a test runs can write to the
+// real ~/.autoclean. A test that needs its own sets AUTOCLEAN_HOME again.
+process.env.AUTOCLEAN_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'autoclean-test-home-'));

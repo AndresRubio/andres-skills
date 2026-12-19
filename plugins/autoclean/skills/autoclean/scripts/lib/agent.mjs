@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runAsync, minutes } from './proc.mjs';
+import { remoteUrls } from './git.mjs';
 
 const PROMPTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../prompts');
 const CALL_TIMEOUT_MS = 20 * 60_000;
@@ -10,14 +11,19 @@ const WRITE_TOOLS = ['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash'];
 const READ_TOOLS = ['Read', 'Grep', 'Glob', 'Bash'];
 
 // The driver does all git work. A worktree shares refs, local config and hooks with the owner's
-// repo, so every git command that writes to them, or to the index, is denied too. The rules match
-// command prefixes, so git's options that come before the command (-C, -c, --git-dir,
-// --work-tree) are denied as well: with them, `git -C . push` would get past `git push`.
+// repo, so every git command that writes to them, or to the index, is denied too. Claude Code
+// checks each part of a compound command and sees through an absolute path to git or `env git`,
+// but a rule only covers commands that start with its words, so git's options that come before
+// the command are denied as well. Tried with real calls on 2026-12-19: without these, `git -C .
+// push` and `git --git-dir=.git push` got through. `sh -c "git push"` and a script that runs
+// git still get past every rule; agentEnv below stops a push to the owner's remote made that way.
 export const DENIED = [
   'Bash(git -C:*)',
   'Bash(git -c:*)',
   'Bash(git --git-dir:*)',
+  'Bash(git --git-dir=*)',
   'Bash(git --work-tree:*)',
+  'Bash(git --work-tree=*)',
   'Bash(git commit:*)',
   'Bash(git push:*)',
   'Bash(git reset:*)',
@@ -110,6 +116,33 @@ export function renderPrompt(role, vars) {
   });
 }
 
+// Where the owner's remotes lead during an agent call: a path that doesn't exist, so git says it
+// "does not appear to be a git repository" and names the path.
+const NO_REMOTE = '/autoclean-agents-may-not-push/';
+
+// The environment for an agent call in cwd: base, plus git config that rewrites every URL the
+// repo's remotes name to NO_REMOTE, for fetch and push alike, after any git config entries base
+// already holds. Config from the environment reaches every git command the agent runs, however it
+// runs it, and git picks the longest matching rewrite, so a whole URL beats any shorter rewrite in
+// the owner's config. A push to the owner's remote then fails through `sh -c`, a script or
+// `--no-verify`, while a push to any other URL, such as a test suite's own scratch remote, still
+// works. An agent that clears its environment, or spells a URL another way, gets past it. The
+// guard catches such a push to a named remote, from the reflog; a push to a URL spelled out leaves
+// nothing it can read.
+export function agentEnv(cwd, base = process.env) {
+  const env = { ...base };
+  let count = Number.parseInt(base.GIT_CONFIG_COUNT ?? '0', 10) || 0;
+  for (const url of remoteUrls(cwd)) {
+    for (const rewrite of ['insteadOf', 'pushInsteadOf']) {
+      env[`GIT_CONFIG_KEY_${count}`] = `url.${NO_REMOTE}.${rewrite}`;
+      env[`GIT_CONFIG_VALUE_${count}`] = url;
+      count += 1;
+    }
+  }
+  if (count > 0) env.GIT_CONFIG_COUNT = String(count);
+  return env;
+}
+
 function buildArgs(spec) {
   return [
     '-p',
@@ -140,7 +173,13 @@ export async function callAgent(role, vars, { cwd, timeoutMs = CALL_TIMEOUT_MS }
   } catch (err) {
     return { ok: false, output: undefined, costUsd: 0, error: err.message };
   }
-  const res = await runAsync('claude', buildArgs(spec), { cwd, timeoutMs, input: prompt });
+  let env;
+  try {
+    env = agentEnv(cwd);
+  } catch (err) {
+    return { ok: false, output: undefined, costUsd: 0, error: `could not read the repo's remotes to keep the agent off them: ${err.message}` };
+  }
+  const res = await runAsync('claude', buildArgs(spec), { cwd, timeoutMs, input: prompt, env });
   if (res.timedOut) return { ok: false, output: undefined, costUsd: spec.budgetUsd, error: `claude call timed out after ${minutes(timeoutMs)}` };
   if (res.error) return { ok: false, output: undefined, costUsd: 0, error: `could not run claude: ${res.error.message}` };
   let result;

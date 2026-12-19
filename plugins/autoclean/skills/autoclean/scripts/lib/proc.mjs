@@ -41,10 +41,13 @@ export function requestStop(signal) {
 }
 
 // Lets a signal that arrived during synchronous work reach its handler. A signal handler only
-// runs when the event loop gets a turn, and a run of git calls never gives it one. The handler
-// runs in the loop's poll phase. Code that continues from an I/O callback, such as a child
-// process closing, is already past that phase, and one setImmediate would resolve before the
-// next poll (2 misses in 20 when measured). The second waits through that poll.
+// runs when the event loop gets a turn, and a run of git calls never gives it one. libuv reads
+// the signal in the loop's poll phase. Code that continues from an I/O callback is already past
+// that phase in the current iteration, so one setImmediate can resolve before the next poll. A
+// second setImmediate, queued while the first one's turn runs, waits for the next iteration, so a
+// poll phase always comes between the two. Measured on Node 22 over 300 trials each, continuing
+// from a file read, a child process closing, a timer, a setImmediate and a microtask: one turn
+// saw the signal 0, 238, 300, 300 and 300 times; two turns saw it every time.
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 export async function letSignalsIn() {
   await nextTurn();

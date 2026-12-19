@@ -26,20 +26,35 @@ function alive(pid) {
   }
 }
 
-function read(file) {
+// The lock's text, or null when there is none.
+function readText(file) {
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    return fs.readFileSync(file, 'utf8');
   } catch (err) {
-    // Every write is a whole file put in place at once, so a lock that can't be parsed was
-    // damaged some other way. It counts as stale.
-    return err.code === 'ENOENT' ? null : {};
+    if (err.code === 'ENOENT') return null;
+    throw err;
   }
 }
 
+// Every write puts a whole file in place at once, so a lock that can't be parsed was damaged
+// some other way. It counts as stale.
+function parse(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  return value !== null && typeof value === 'object' ? value : {};
+}
+
+const read = (file) => {
+  const text = readText(file);
+  return text === null ? null : parse(text);
+};
+
 const isLive = (held) =>
   Number.isInteger(held.pid) && held.pid !== process.pid && alive(held.pid) && Date.now() - (held.startedAt ?? 0) < STALE_AFTER_MS;
-
-const sameLock = (a, b) => a?.pid === b?.pid && a?.startedAt === b?.startedAt;
 
 const scratch = (file) => `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
 
@@ -50,33 +65,51 @@ function writeScratch(file, record) {
   return tmp;
 }
 
+// Puts the lock at aside back at file. If another run has taken the lock since, that run's lock
+// stays: the repo is busy either way.
+export function putBack(aside, file) {
+  try {
+    fs.linkSync(aside, file);
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+  }
+  fs.rmSync(aside, { force: true });
+}
+
+// Clears the stale lock at file, whose text was judged. It moves the lock aside first and checks
+// it is the one judged, since another run may have replaced it in between; if so, it puts that
+// one back. Returns { cleared: true }, or { busy: pid } when another run's lock was there.
+export function clearStale(file, judged) {
+  const aside = scratch(file);
+  try {
+    fs.renameSync(file, aside);
+  } catch (err) {
+    // Gone already: another run cleared it. Taking the lock then settles who has it.
+    if (err.code === 'ENOENT') return { cleared: true };
+    throw err;
+  }
+  const moved = readText(aside);
+  if (moved !== judged) {
+    putBack(aside, file);
+    return { busy: parse(moved).pid ?? null };
+  }
+  fs.rmSync(aside, { force: true });
+  return { cleared: true };
+}
+
 // Takes the lock for the repo at repoDir. Returns { busy: pid } while a live run holds it.
 // Otherwise returns { lock, leftover }, where leftover is the worktree a dead run recorded,
 // { path, branch, delivered }, or null.
 export function takeLock(repoDir) {
   const file = lockFile(repoDir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const held = read(file);
+  const text = readText(file);
   let leftover = null;
-  if (held) {
+  if (text !== null) {
+    const held = parse(text);
     if (isLive(held)) return { busy: held.pid };
-    // Move the stale lock aside, then check it is the one judged stale: another run may have
-    // replaced it with its own in between. If so, put that one back and leave the repo to it.
-    const aside = scratch(file);
-    try {
-      fs.renameSync(file, aside);
-    } catch (err) {
-      if (err.code !== 'ENOENT') throw err;
-    }
-    const moved = fs.existsSync(aside) ? read(aside) : null;
-    if (moved && !sameLock(moved, held) && Object.keys(held).length > 0) {
-      try {
-        fs.linkSync(aside, file);
-      } catch {}
-      fs.rmSync(aside, { force: true });
-      return { busy: moved.pid ?? null };
-    }
-    fs.rmSync(aside, { force: true });
+    const cleared = clearStale(file, text);
+    if (!cleared.cleared) return cleared;
     if (held.worktree) leftover = { ...held.worktree, delivered: held.delivered === true };
   }
   const record = { pid: process.pid, startedAt: Date.now(), repo: path.resolve(repoDir), worktree: null, delivered: false };

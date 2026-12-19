@@ -7,6 +7,7 @@ import path from 'node:path';
 import { parseVulture, parseKnip, scriptTargets, runFinders, FinderError, finderLimits } from '../skills/autoclean/scripts/lib/finders.mjs';
 import { loadConfig } from '../skills/autoclean/scripts/lib/config.mjs';
 import { fakeBins, calls } from './helpers/fake-bin.mjs';
+import { hungScript, untilStarted, goneSoon } from './helpers/hung.mjs';
 
 const dataDir = path.join(import.meta.dirname, 'data');
 const vultureText = fs.readFileSync(path.join(dataDir, 'vulture.txt'), 'utf8');
@@ -168,17 +169,18 @@ test('a finder past the time limit is killed and fails with a reason that says i
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'hang-bin-'));
   const pidFile = path.join(bin, 'grandchild.pid');
   // npx that starts a grandchild holding the output open, then hangs.
-  fs.writeFileSync(path.join(bin, 'npx'), `#!/bin/sh\nsleep 30 &\necho $! > "${pidFile}"\nsleep 30\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'npx'), hungScript(pidFile), { mode: 0o755 });
   const saved = finderLimits.timeoutMs;
-  finderLimits.timeoutMs = 3000;
-  const started = Date.now();
+  let started;
   try {
-    await withPath(bin, () => assert.rejects(runFinders(repo, loadConfig(repo)), (err) => err instanceof FinderError && /knip failed: timed out after 3000 ms/.test(err.message)));
+    started = await untilStarted(pidFile, async (limit) => {
+      finderLimits.timeoutMs = limit;
+      const timedOut = (err) => err instanceof FinderError && err.message.includes(`knip failed: timed out after ${limit} ms`);
+      await withPath(bin, () => assert.rejects(runFinders(repo, loadConfig(repo)), timedOut));
+    });
   } finally {
     finderLimits.timeoutMs = saved;
   }
-  assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
-  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
-  await new Promise((res) => setTimeout(res, 100));
-  assert.throws(() => process.kill(pid, 0), /ESRCH/);
+  assert.ok(started.elapsedMs < started.limitMs + 7000, `took ${started.elapsedMs} ms`);
+  assert.equal(await goneSoon(started.pid), true, 'the grandchild is still running');
 });

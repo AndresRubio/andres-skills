@@ -9,21 +9,27 @@ import { git, head, currentBranchRef, statusLines } from './git.mjs';
 // mistakes, such as a git command run in the wrong folder or a hook installer, not a sandbox:
 // an agent with Bash can still write outside both repos.
 
-// Remote-tracking refs are left out: a fetch in the background moves them, and a run never reads
-// them after it has pinned its base commit.
-const watchedRef = (name, skip) => !skip.includes(name) && !name.startsWith('refs/remotes/');
+const isRemote = (name) => name.startsWith('refs/remotes/');
 
-function refs(repoDir, skip) {
+function allRefs(repoDir) {
   const lines = git(repoDir, 'for-each-ref', '--format=%(refname) %(objectname)').split('\n').filter(Boolean);
-  return new Map(
-    lines
-      .map((line) => {
-        const at = line.lastIndexOf(' ');
-        return [line.slice(0, at), line.slice(at + 1)];
-      })
-      .filter(([name]) => watchedRef(name, skip)),
-  );
+  return lines.map((line) => {
+    const at = line.lastIndexOf(' ');
+    return [line.slice(0, at), line.slice(at + 1)];
+  });
 }
+
+// Every ref but the remote-tracking ones and those in skip.
+const refs = (all, skip) => new Map(all.filter(([name]) => !isRemote(name) && !skip.includes(name)));
+
+// Remote-tracking refs are kept apart. A fetch in the background moves them, and a run never reads
+// them after it has pinned its base commit, so a move alone means nothing. A push moves them too,
+// and git records "update by push" in the ref's reflog when it does: that is what compare looks
+// for. A push that deletes a branch, a push to a URL spelled out instead of a remote's name, and a
+// repo with core.logAllRefUpdates turned off leave no reflog entry to read.
+const remoteRefs = (all) => new Map(all.filter(([name]) => isRemote(name)));
+
+const lastReflogEntry = (repoDir, name) => git(repoDir, 'reflog', 'show', '--format=%gs', '-n1', name, '--');
 
 // What the owner's checkout has checked out: the branch (or "detached") and the commit. A switch to
 // another branch with a clean tree changes neither the refs nor the status.
@@ -70,13 +76,16 @@ function status(repoDir) {
   return statusLines(repoDir).split('\0').filter(Boolean).sort();
 }
 
-// Records the owner's refs, what its checkout has checked out, its local git config, its hooks and
-// the status of the checkout. The refs named in skipRefs are left out: the worktree's own branch
-// moves with every commit the driver makes, and the driver checks HEAD itself.
+// Records the owner's refs, its remote-tracking refs, what its checkout has checked out, its local
+// git config, its hooks and the status of the checkout. The refs named in skipRefs are left out:
+// the worktree's own branch moves with every commit the driver makes, and the driver checks HEAD
+// itself.
 export function snapshot(repoDir, { skipRefs = [] } = {}) {
+  const all = allRefs(repoDir);
   return {
     skipRefs,
-    refs: refs(repoDir, skipRefs),
+    refs: refs(all, skipRefs),
+    remotes: remoteRefs(all),
     checkedOut: checkedOut(repoDir),
     config: localConfig(repoDir),
     hooks: hooks(repoDir),
@@ -109,6 +118,10 @@ export function compare(repoDir, before) {
     else if (was !== sha) parts.push(`${name} moved from ${short(was)} to ${short(sha)}`);
   }
   for (const name of before.refs.keys()) if (!now.refs.has(name)) parts.push(`${name} was deleted`);
+  for (const [name, sha] of now.remotes) {
+    if (before.remotes.get(name) === sha) continue;
+    if (lastReflogEntry(repoDir, name).startsWith('update by push')) parts.push(`a push moved ${name} to ${short(sha)}`);
+  }
   if (now.checkedOut !== before.checkedOut) parts.push(`the checkout went from ${before.checkedOut} to ${now.checkedOut}`);
   const configAdded = added(now.config, before.config);
   const configRemoved = added(before.config, now.config);
