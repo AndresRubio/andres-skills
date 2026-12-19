@@ -78,3 +78,11 @@ Takes a title file, a body file and optional labels. The base branch name is `BA
 `gh pr create --repo "$REPO" --base "<base branch>" --head "$BRANCH" --title "$(cat "<title file>")" --body-file "<file>" [--label "<labels>"]`
 
 The body must contain `Fixes #<NUMBER>` so GitHub closes the issue on merge. The command prints the PR URL.
+
+## edit-pr-body
+
+Takes a PR number and a body file, and replaces the PR's description with it.
+
+`gh pr edit <PR> --repo "$REPO" --body-file "<file>"`
+
+The body must keep `Fixes #<NUMBER>`: GitHub closes the issue on merge through it, and `pipeline-ready` finds the issue through it. No pipeline workflow runs on an edited PR, so this starts no checks.
