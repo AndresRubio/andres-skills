@@ -580,6 +580,24 @@ test('fix mode reads the pull request with its checks through the pr command, ne
   assert.doesNotMatch(fix, /gh pr view[^`]*statusCheckRollup/);
 });
 
+test('edit-pr-body replaces the PR description from a file and keeps the Fixes line', () => {
+  const op = section(read('trackers/github.md'), 'edit-pr-body');
+  assert.match(op, /`gh pr edit <PR> --repo "\$REPO" --body-file "<file>"`/);
+  assert.match(op, /Fixes #<NUMBER>/);
+});
+
+test('fix mode rewrites the PR description after its push, the way stage 9 writes it, before its fix comment', () => {
+  const step11 = step(section(read('stages/fix.md'), 'Steps'), 11);
+  const pushAt = step11.indexOf('git push origin "$BRANCH"');
+  const shaAt = step11.indexOf(`echo "SHA='$(git rev-parse HEAD)'" >> "$RUN_DIR/vars.sh"`);
+  const bodyAt = step11.indexOf("stage 9's step 3");
+  const editAt = step11.indexOf('tracker:edit-pr-body');
+  const commentAt = step11.indexOf('$RUN_DIR/fix-comment.md');
+  assert.ok(pushAt >= 0 && shaAt > pushAt && bodyAt > shaAt && editAt > bodyAt && commentAt > editAt, `fix.md step 11 must push, record SHA, rewrite the body, edit it, then comment:\n${step11}`);
+  assert.match(step11, /`\$RUN_DIR\/pr-body\.md`/);
+  assert.match(step11, /hard rule 7 does not apply/);
+});
+
 // 2026-12-18-review-round-cap-amendment.md: the review loop converges.
 
 test('fix mode applies the owner\'s reply after the round cap, and fixes every case of a finding that names a pattern', () => {

@@ -374,3 +374,11 @@ test('pipeline-ship gives fix mode the workflow token for its checks read: check
   assert.match(run, /^          ISSUE_PIPELINE_CHECKS_TOKEN: \$\{\{ github\.token \}\}$/m);
   assert.equal(t.match(/ISSUE_PIPELINE_CHECKS_TOKEN:/g).length, 1);
 });
+
+test('no pipeline workflow runs on an edited pull request, so the fix run rewriting the description starts nothing', () => {
+  for (const name of ['pipeline-ship.yml', 'pipeline-review.yml', 'pipeline-ready.yml', 'pipeline-score.yml']) {
+    const t = rendered(name);
+    const pr = t.match(/^  pull_request:\n    types: \[([^\]]*)\]/m)?.[1] ?? '';
+    assert.doesNotMatch(pr, /\bedited\b/, name);
+  }
+});

@@ -13,7 +13,7 @@ import { SKILL_DIR, read, headings, markdownFiles, section, step } from './helpe
 // the shapes the run guard accepts. Tests that pin a particular sentence of the skill text are in
 // skill-wording.test.mjs.
 
-const TRACKER_OPS = ['read-issue', 'post-comment', 'add-labels', 'remove-labels', 'set-in-progress', 'create-issue', 'create-sub-issue', 'add-blocked-by', 'active-runs', 'create-pr', 'remove-pr-labels'];
+const TRACKER_OPS = ['read-issue', 'post-comment', 'add-labels', 'remove-labels', 'set-in-progress', 'create-issue', 'create-sub-issue', 'add-blocked-by', 'active-runs', 'create-pr', 'remove-pr-labels', 'edit-pr-body'];
 
 test('every node "$PIPELINE" <command> reference names a real command', () => {
   for (const file of markdownFiles()) {
