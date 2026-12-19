@@ -351,16 +351,17 @@ def diff_path(field):
     return field[2:] if field.startswith("b/") else field
 
 
-def added_lines(top, names, cached):
+def added_lines(top, names, cached, rev="HEAD"):
     """{name: the new-file line numbers the commit adds} from one -U0 diff against HEAD
-    (the index with `cached`, the working tree without). None when the diff cannot be read,
-    such as a repo with no commits: the whole file counts then."""
+    (the index with `cached`, the working tree without). `rev` names another commit to
+    compare the working tree with. None when the diff cannot be read, such as a repo with
+    no commits: the whole file counts then."""
     if not names:
         return {}
     try:
         raw = run_git(top, "-c", "core.quotepath=off", "--literal-pathspecs", "diff", "-U0", "--no-color",
                       "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
-                      "--cached" if cached else "HEAD", "--", *names).decode("utf-8", "replace")
+                      "--cached" if cached else rev, "--", *names).decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
         return None
     lineas, actual, in_header = {}, None, False
