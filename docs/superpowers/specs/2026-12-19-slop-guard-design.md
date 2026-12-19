@@ -1,6 +1,6 @@
 # slop-guard: fixed rules for code slop (2026-12-19)
 
-Design for a new mod, `plugins/slop-guard/`. Status: written on 2026-12-19 and waiting for the owner's approval. Nothing is built.
+Design for a new mod, `plugins/slop-guard/`. Status: the owner approved it on 2026-12-20 with option 1 for the commit code, and the mod was built that day as version 0.1.0. "As built" at the end lists where the code differs from the text below.
 
 ## Why
 
@@ -229,3 +229,29 @@ One pull request for step 1 and one for the rest.
 2. Is `slop-guard` the name, and `SLOP_OK=1` the prefix?
 3. Is the strong list right: G1 placeholder, G2 chat residue, G3 bare suppression, P3 and T2 swallowed errors? Everything else only advises.
 4. P8's limits of complexity 10 and 60 lines are SlopCodeBench's threshold and a guess. longtail uses 5 in its own ruff config. A different number?
+
+## As built (2026-12-20)
+
+The first version ran over every tracked code file of ten of the owner's repositories and over the lines added by the last 50 commits of andres-skills, boe-agent and warhammer (longtail has two commits). That changed six things.
+
+| Design | Built | Why |
+| --- | --- | --- |
+| G1 matched placeholder words anywhere in a comment | Each shape has to be the whole comment or its first words | It refused honest comments: "...and the same printed row", "Other content stays ignored, and must not be read again". A strong rule can't do that. |
+| G3 flagged every `# pragma: no cover`, and `# pylint: disable` with no reason | `# pragma: no cover - reason` passes. Pylint comments are not read. | boe-agent writes the reason after the pragma. No fixed rule tells a pylint reason from a rule name. |
+| G6 flagged every new banner | A file that already has a banner on a line the change didn't add keeps its convention | The ten repositories hold about 600 banners. They are the owner's habit in tests and data files. |
+| G7 flagged every dingbat | Pictographs and nine older marks such as the green check and the red cross | A comment named a dialog's close button with a plain cross. |
+| P7 flagged `Any` anywhere inside an annotation | Only `Any` in a union or an `Optional` | 219 hits on `dict[str, Any]` for JSON, 125 of them in local-jev. `Optional[Any]` and `X | Any` are the forms that are always wrong. |
+| T2 covered `.catch(() => {})` as a strong rule | That form is a new weak rule, T3 | `res.body?.cancel().catch(() => {})` in issue-pipeline drops a rejection on purpose. |
+
+So there are 18 rules, 5 of them strong.
+
+After those changes the rules found nothing strong in the ten repositories. Over the commit history they reported 14 findings in about 20,000 added code lines: nine functions that crossed a size limit, four banners in new files and one `%` format. That measures how little the rules bother honest code. It says nothing about how much slop they catch, since these repositories were already cleaned by hand, and the tests are the only proof that each rule fires.
+
+Two more differences from the text above:
+
+- The lines an edit adds are worked out from the tool's input alone. For Edit and MultiEdit the old and new strings are compared line by line and the new string is found in the file. For Write the file is compared with HEAD. The patch in the hook's payload is not read, so the mod doesn't depend on a field the hook documentation doesn't promise.
+- `scripts/check-mods.sh` refused any mod whose files name a `@ts-` comment. That rule is about TypeScript mods, so it now applies to them only.
+
+P8 keeps the limits of complexity 10 and 60 lines, which the owner has not confirmed. They are two constants at the top of `hooks/rules/python_ast.py`.
+
+Not done: the line in the `software-factory` skill's audit table pointing at this mod. The skill is not on main yet.
