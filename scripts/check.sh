@@ -6,7 +6,8 @@
 # each skill folder that changed, and the widgets' tests when anything under widgets/
 # changed. A change to check-mods.sh or to a workflow other than widgets.yml runs every
 # mod's check; a change to check-skills.py or its tests runs those tests and every skill's
-# check. With nothing changed it ends at once.
+# check. A change to the root README.md runs those as well as the widgets' tests, since
+# skills and widgets both check their rows in it. With nothing changed it ends at once.
 #   scripts/check.sh          checks what differs from origin/main plus the working tree
 #   scripts/check.sh --all    runs every check
 # Output follows the format check-gate reads: one `==> <step>` line per check, then
@@ -57,6 +58,7 @@ else
         case " $skills " in *" $skill "*) ;; *) skills="$skills $skill" ;; esac
         ;;
       widgets/*|.github/workflows/widgets.yml) widgets=1 ;;
+      README.md) skills_all=1; widgets=1 ;;
       scripts/check-skills.py|scripts/test_check_skills.py) skills_all=1 ;;
       scripts/check-mods.sh|.github/workflows/*) mods_all=1 ;;
     esac

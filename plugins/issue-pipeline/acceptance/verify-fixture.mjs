@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { ghJson, ghText, currentRepo, fetchIssue, fetchPrComments } from '../skills/ship/scripts/lib/github.mjs';
 import { isPipelineComment } from '../skills/ship/scripts/lib/lock.mjs';
 import { latestVerdict } from '../skills/ship/scripts/lib/verdict.mjs';
+import { fixRunsStarted } from '../skills/ship/scripts/lib/fix-runs.mjs';
 import { countFetched, evaluateFixture, evaluateGroup, findLeaks, verdictFromComments, waitTimeline } from './lib/evaluate.mjs';
 
 // A usage error: JSON on stderr, exit 2.
@@ -172,7 +173,7 @@ function observe(repo, number, expected) {
     issueNumber: number,
     wait: waitTimeline(issue.comments),
   };
-  observed.fixRuns = issue.comments.filter((c) => c.pipeline && c.marker.kind === 'lock' && c.body.split('\n').slice(1).join('\n').trim().startsWith('Fix run started')).length;
+  observed.fixRuns = fixRunsStarted(issue);
   if (pr) {
     const prView = ghJson(['pr', 'view', String(pr.number), '--json', 'labels,headRefOid']);
     observed.prLabels = prView.labels.map((l) => l.name);

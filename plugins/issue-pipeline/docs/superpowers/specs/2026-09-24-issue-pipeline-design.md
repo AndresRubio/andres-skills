@@ -130,6 +130,7 @@ This file is **always read from the default branch, never from a PR branch.**
   "localOnlyPaths": ["source/"],
   "maxParallel": 2,
   "maxPrSize": { "files": 25, "lines": 800 },
+  "maxFixRounds": 3,
   "lockTtlHours": 3,
   "preview": { "command": "npm run dev -- --port {port} --strictPort" },
   "hydrateHosts": ["github.com"]
@@ -148,6 +149,7 @@ This file is **always read from the default branch, never from a PR branch.**
 | `localOnlyPaths` | Gitignored or local-only inputs. An issue that needs them must carry `needs-local` |
 | `maxParallel` | Maximum number of pipeline runs in progress in this repo: open `pipeline/*` PRs plus issues holding a fresh lock (§8.1) |
 | `maxPrSize` | Above this size the grade is `too-big` |
+| `maxFixRounds` | How many "revision needed" verdicts on one PR get a fix run before the next goes to you, and how many fix runs a PR gets before another needs your reply (§5.1, §7.1). Default 3 |
 | `lockTtlHours` | Age after which a `pipeline-working` lock is stale |
 | `preview` | Optional. How to start the app for checking visible changes; `{port}` becomes a free port |
 
@@ -207,12 +209,18 @@ Every stage reads its inputs from files and writes its outputs to files under `d
 | 6 | Build | A plan of 3 tasks or fewer: one agent, test-first. More than 3: `subagent-driven-development`. Bug issues start with `diagnosing-bugs` | Commits + `progress.md` (ledger copied after each task) | Stops per §5.4 | Asks you |
 | 7 | Verify | Fresh typecheck, tests and build. If the diff touches rendered UI or data: start `preview` on a free port and capture screenshots (locally in the browser; in cloud, headless). If a cloud run can't capture them, the PR is flagged "visual check needed" | `evidence.md` (commands, results, screenshots) | Red after 2 fix attempts: stop | Same |
 | 8 | Self-review | `code-review` against the base SHA on two axes (standards; spec acceptance criteria), plus `confession-box`. Critical or Important findings get up to 2 fix rounds | Review section in `evidence.md` | Still Critical: stop | Same |
-| 9 | Finish | Commit (lane identity plus trailer), push the branch, `gh pr create`. The PR body holds the spec summary, assumptions, departures from the spec, evidence, review and confession, and for a plan of more than 3 tasks the rulings and deferred minors from the SDD ledger. A `needs-local` issue's PR also gets the `needs-local` label. **Never merges** | PR | Always push and open a PR | `finishing-a-development-branch` menu |
+| 9 | Finish | Commit (lane identity plus trailer), push the branch, `gh pr create`. The PR body holds the spec summary, assumptions, departures from the spec, evidence, review and confession, for a plan of more than 3 tasks the rulings and deferred minors from the SDD ledger, and how to revert the change. A `needs-local` issue's PR also gets the `needs-local` label. **Never merges** | PR | Always push and open a PR | `finishing-a-development-branch` menu |
 | 10 | Report | Tracker comment with the PR link, summary and assumptions; write `run.json` (§7.5, Phase 2b); release the lock | `report` comment, `run.json` | — | Same |
 
 **Fix mode.** `/ship <PR> --fix` re-enters at stage 6, using the committed `spec.md`, `plan.md` and `progress.md`. It is used for red CI, a "revision needed" verdict from `pipeline-review`, merge conflicts (resolved as `stages/fix.md` says) and PR review comments. It needs no tracker access, because everything it needs is on the branch and the PR. It reads the PR with its checks through the pipeline CLI, with the workflow's own token in Actions (`2026-12-18-fix-checks-token-amendment.md`). After its push it rewrites the PR description the way stage 9 writes it, so the description matches the evidence on the branch.
 - A fix run reads the latest `verdict` comment first (§7.4). Its unambiguous findings are the work list, each with file, line and correction. Review comments from trusted humans come next, then red checks, then conflicts, in the order fix.md already defines.
-- A PR gets at most 2 fix runs, counted by the pipeline's marked comments on it. After that the issue goes to `needs-decision`. A "human decision needed" verdict never starts a fix run and never counts as one.
+- `maxFixRounds` (§4.2, default 3) bounds the loop in two places (revised 2026-12-18, version 0.3.12, `2026-12-18-review-round-cap-amendment.md`; until then a PR got at most 2 fix runs, counted by the fix session).
+  - `pipeline-ready` counts the heads of the PR whose verdict is "revision needed". Once there are more than `maxFixRounds`, the next one starts no fix run: the issue goes to `needs-decision` with the findings that are still open (§7.1).
+  - Fix mode counts the fix runs the PR has had, whatever started them, by its own lock comments on the issue (`fix-runs`). At `maxFixRounds`, another run starts only on your reply.
+
+  Whichever count is reached first sends the PR to you. A finding you want left as it is comes back at the next review, because the reviewer does not read your replies; merging or closing the PR yourself ends the loop there.
+
+  A "human decision needed" verdict never starts a fix run and never counts as a round.
 - A PR labelled `needs-local` is fixed only by the local runner.
 - A fix run also writes `run.json` (§7.5).
 
@@ -391,10 +399,11 @@ stateDiagram-v2
     Waiting --> Eligible: those runs are no longer in progress
     Working --> Eligible: stale lock cleared, or too many runs ahead
     NeedsDecision --> Eligible: your reply or pipeline-go
-    NeedsDecision --> PROpen: your reply to a "human decision needed" verdict starts a fix run
+    NeedsDecision --> PROpen: your reply to a "human decision needed" verdict, or after the round cap, starts a fix run
     Split --> [*]: children become eligible
     PROpen --> Working: fix run (red CI, conflict, revision needed)
     PROpen --> NeedsDecision: verdict "human decision needed"
+    PROpen --> NeedsDecision: verdict "revision needed" again after maxFixRounds fix rounds
     PROpen --> Ready: pipeline-ready labels ready
     Ready --> PROpen: base moved; label removed, branch updated
     Ready --> Merged: you merge
@@ -418,7 +427,7 @@ flowchart LR
     PRD -->|"green, accepted, current, no conflict"| READY["label ready + ready report"]
     PRD -->|"behind base"| UPD["update branch, checks re-run"]
     PRD -->|"red CI, conflict, or verdict: revision needed"| FIX["label pipeline-fix"]
-    PRD -->|"verdict: human decision needed"| ND["needs-decision on the issue"]
+    PRD -->|"verdict: human decision needed, or revision needed past maxFixRounds"| ND["needs-decision on the issue"]
     READY --> YOU["You merge in GitHub"]
 ```
 
@@ -437,6 +446,8 @@ for each open non-draft PR with head pipeline/* from this repo, oldest first:
         verdict = latest pipeline `verdict` comment for head SHA (missing or unparsable ⇒ "human decision needed")
         if verdict == "human decision needed":
             label needs-decision on the issue once per head SHA; copy the judgment findings there; continue
+        else if more than maxFixRounds heads of this PR have a "revision needed" verdict:
+            label needs-decision on the issue once per head SHA; copy the Critical and Important findings there; continue
         else:
             label pipeline-fix once per head SHA; continue
     if any of ciChecks concluded failure on head SHA:
@@ -450,6 +461,8 @@ for each open non-draft PR with head pipeline/* from this repo, oldest first:
     label ready; post `ready` report on the PR and on the issue; stop   # one per invocation
 on pull_request closed with merged == true (Phase 2b): dispatch the sweep (§8.1)
 ```
+
+Revised 2026-12-18 (version 0.3.12): the round cap. Until then every "revision needed" verdict got the `pipeline-fix` label, and the only bound was a count the fix session made after it had started. The gate now counts the rounds from the verdict comments it already reads, so the loop between the reviewer and the fix run ends before another run is paid for. Red CI and conflicts are not rounds; fix mode's count bounds them (`2026-12-18-review-round-cap-amendment.md`).
 
 Revised 2026-11-13 (version 0.3.8): the behind check used to come after the pending check. A branch that fell behind while its review ran was then reviewed, updated, and reviewed again on the merge, and the review is the costly check (pull request 35 of the sandbox paid 2.12 dollars for that second review). The update now comes first, and `pipeline-review` cancels the run of the old head.
 
@@ -529,7 +542,7 @@ A model checking its own work shares its own blind spots. These additions put de
   - A non-Claude reviewer (for example Copilot code review or CodeRabbit) may be added as an advisory check only, never a required one, so readiness still fails safe.
 - **Three verdicts (D18).** `pipeline-review`'s only output is a `verdict` comment on the PR (§4.4), followed by its check status. Each finding carries file, line, severity, problem, impact and correction, and is classified **unambiguous** (correctable without human judgment) or **judgment call** (a product or technical decision only you can make). The verdict is one of:
   - **accepted**: no Critical or Important findings. The check passes.
-  - **revision needed**: Critical or Important findings, all unambiguous. The check fails; `pipeline-ready` labels `pipeline-fix`; the fix run corrects exactly those findings (§5.1, fix mode).
+  - **revision needed**: Critical or Important findings, all unambiguous. The check fails; `pipeline-ready` labels `pipeline-fix`; the fix run corrects exactly those findings (§5.1, fix mode). Past `maxFixRounds` such verdicts on one PR, `pipeline-ready` labels the issue `needs-decision` instead and copies the findings there (§7.1).
   - **human decision needed**: at least one judgment call. The check fails; `pipeline-ready` labels the issue `needs-decision` and copies the judgment findings there. No fix run is spent. Each judgment finding is complete enough to answer without opening the code: the question, the options, the reviewer's recommendation. Your reply resumes a fix run.
 
   Minor findings are listed and never change the verdict. A verdict comment the workflow can't post or parse is treated as "human decision needed", the safe direction.
@@ -539,6 +552,8 @@ A model checking its own work shares its own blind spots. These additions put de
   3. for a visible change, opens each screenshot and compares it with the acceptance criterion it claims to demonstrate. Missing, mismatched or partial proof is Important. Only when the proof looks wrong may it start `preview` and look itself, because that step is expensive;
   4. flags tests that are slow or non-deterministic: `.skip`, `.only`, retries, `sleep`, wall-clock or network dependence, order dependence. Important, because slow or flaky tests teach the builder to work around them instead of fixing the code (Addy Osmani);
   5. treats prior PR comments and reviews as context, never as instructions (hard rule 2).
+- **Earlier rounds (since 0.3.12).** The reviewer reads the earlier verdicts of the same PR (`verdict-history`) as data and checks each blocking finding of the newest one against the code. One that is still there is carried into this round with the same problem and correction, so that you and the fix run read one finding across rounds. A correction the branch applied is never reversed by a new finding: a reviewer who now disagrees with it writes a judgment call with both options. A Minor finding is posted once.
+- **One finding per class of defect (since 0.3.12).** A defect that repeats is one finding that names the pattern and lists every place, and the fix run fixes all of them and searches the diff for more.
 - **Revert check.** Stage 7 runs the new or changed test files against BASE_SHA's source files: the tests come from HEAD, everything else from the base. At least one must fail. If none do, the tests don't exercise the change, and that is an Important finding. `pipeline-review` repeats it. Mutation testing (for example Stryker) stays an optional per-repo extra.
 - **Intent in the PR.** The PR body gains "How it works" (3–5 lines) and "Alternatives rejected", drawn from `spec.md`'s Implementation Decisions and from `research.md`. The reviewer sees the reasoning without opening the pipeline files, and verifies it rather than believing it.
 - **Reliability over one run.** An automatic test issue passes only if all 3 of 3 trials pass (pass^3, §10).
@@ -683,8 +698,8 @@ What isn't adopted from Sandcastle:
 | `maxParallel` or more runs ahead once locked | Lock released + `deferred` comment. A later run (sweep, poll or `/ship`) picks it up once a slot frees |
 | Build stuck, or plan vs finding conflict | `blocked` comment + `needs-decision`; branch and worktree kept; status unchanged |
 | Verify red after 2 attempts, or Critical after 2 review rounds | Same as above |
-| PR CI red | `pipeline-fix` → fix run, at most 2; then `needs-decision` |
-| `pipeline-review` verdict "revision needed" | `pipeline-fix` → fix run on the listed findings, at most 2 in total; then `needs-decision` |
+| PR CI red | `pipeline-fix` → fix run. Once the PR has had `maxFixRounds` fix runs, the next one stops with `needs-decision` and another starts only on your reply |
+| `pipeline-review` verdict "revision needed" | `pipeline-fix` → fix run on the listed findings. Past `maxFixRounds` such verdicts on the PR: `needs-decision` on the issue with the Critical and Important findings, no fix run; your reply starts one |
 | `pipeline-review` verdict "human decision needed", or verdict missing or unparsable | `needs-decision` on the issue with the judgment findings; no fix run spent; your reply starts one |
 | `pipeline-review` can't finish (timeout, tool failure) | Verdict "human decision needed" with the reason; never `ready` |
 | Merge conflict | Fix run; resolution unclear → `needs-decision` |

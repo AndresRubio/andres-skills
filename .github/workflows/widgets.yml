@@ -1,11 +1,12 @@
 name: widgets
 
+# README.md is here because widgets/widgets.test.mjs checks each widget's row in it.
 on:
   push:
     branches: [main]
-    paths: ['widgets/**', '.github/workflows/widgets.yml']
+    paths: ['widgets/**', 'README.md', '.github/workflows/widgets.yml']
   pull_request:
-    paths: ['widgets/**', '.github/workflows/widgets.yml']
+    paths: ['widgets/**', 'README.md', '.github/workflows/widgets.yml']
 
 jobs:
   widgets:
