@@ -565,11 +565,43 @@ Built on the branch `feat/review-loop-cap` on 2026-12-18, following `2026-12-18-
 
 The suite has 783 tests and `npm run check` passes, counted after `main` was merged into the branch on 2026-12-19 with the checks token change. Not yet run in Actions.
 
-Three things are unproven until a sandbox runs it: that the reviewer uses the history the way step 5 of its procedure now says, that the fix session runs `fix-runs` and obeys it, and that a reply after the cap starts a fix run that applies it. The cheapest proof of the cap is `"maxFixRounds": 1` in a sandbox's `pipeline.json` and a pull request whose review ends `revision-needed` on two heads. Fix runs work in Actions since the checks token change (the 0.3.11 trial above), so a sandbox trial can reach the second head on its own.
+The trial below ran all three things this section had left unproven: the reviewer used the history, the fix session ran `fix-runs` and obeyed it, and a reply after the cap started a fix run that applied it.
 
 Re-review of only the new diff was left out. It changes what an `accepted` verdict covers, so it is the owner's call, and the amendment lists what it would need. Also left out: the reviewer does not read the owner's replies, so a finding the owner wants left as it is comes back at the next head, after the cap and after a `human-decision-needed` verdict alike. The amendment says what a waiver that code checks would need.
 
 0.3.11 is tagged at `026168a`, before this merged. 0.3.12 also holds pull request 29's rewrite of the pull request description by fix mode. Tag `issue-pipeline--v0.3.12` once a sandbox trial has run the round cap and a fix run's new description; to run it, the private sandbox moves back to `--plugin-ref main` for the trial.
+
+## The 0.3.12 trial on the private sandbox, 2026-12-19
+
+At the owner's word, pull request 40 of the private sandbox moved its four workflows from the 0.3.11 tag back to `main` (plugin 0.3.12) and set `"maxFixRounds": 1`, squash-merged as `9017e4e`. Then pull request 41 seeded fixture 13 for issue 16, "Sort the list by title, keeping insertion order for equal titles". The fixture's files predate the bilingual dates of pull request 32 and would have undone them, so only the fixture's own change went on top of `main`: `sortItems`, and a test block that has `it.only` and never calls the function. `seed-pr.sh` was not used, since its commit message carries an attribution line.
+
+| Time (UTC) | Run | What happened | Cost |
+|---|---|---|---|
+| 22:52 | CI on `687935f` | failed: Vitest rejects `it.only` in CI | none |
+| 22:53 | `pipeline-ready` | added `pipeline-fix` for the red `test` check, before the review had finished | none |
+| 22:52 | `pipeline-review` 50550271675 | `revision-needed` at `687935f`: the only new test never calls `sortItems` | 0.97 dollars |
+| 22:53 | `pipeline-ship` 50550350875, from the label | `fix-runs` answered `started 0, max 1, allowed`. Removed `it.only`, wrote two real tests, rewrote the pull request description with `tracker:edit-pr-body`, pushed head `0aec6f5`. 55 turns in 175 seconds | 0.93 dollars |
+| 22:56 | `pipeline-review` 50550683768 | `revision-needed` at `0aec6f5`, one Important finding: the tests' data would still pass with the comparator broken in the likely way. It noted the fix run had copied the first review's example, and that the example was too weak | 1.30 dollars |
+| 23:00 | `pipeline-ready` 50551002886 | the cap: a `blocked` comment on issue 16 with the finding and its correction, "asked for a revision on 2 heads ... `maxFixRounds` is 1", and `needs-decision`. No `pipeline-fix` | none |
+| 23:02 | `pipeline-ship` 50551302428, from an owner reply on issue 16 asking for the review's correction | `fix-runs` answered `started 1, max 1, ownerAsked true, allowed`. Changed the two fixtures, left `src/list.ts` alone, removed `needs-decision`, rewrote the description, pushed `ceb4945`. 54 turns in 189 seconds | 0.93 dollars |
+| 23:06 | `pipeline-review` 50551678160 | `accepted` at `ceb4945`, no findings | 0.96 dollars |
+| 23:08 | `pipeline-ready` 50551892278 | added `ready` | none |
+| 23:08 | `pipeline-score` 50551928987 | sampled: `compliant`, `actionable` | 0.01 dollars |
+
+The trial cost 5.10 dollars. Pull request 41 waits for the owner's merge.
+
+What it settled:
+
+- The round cap, the verdict history and the `fix-runs` count work in Actions, and so does a reply after the cap.
+- Fix mode's rewrite of the pull request description (pull request 29) works. Both fix runs ran `gh pr edit --body-file`, and the description ended up with the second fix run's marker, both fix runs in its How it works, the new test count, and the How to revert section.
+
+What it found:
+
+- A red CI check starts a fix run before the review has a verdict. Here the fix run fixed what the review then reported, so nothing was lost, but that run did not see the review's findings.
+- Adding `maxFixRounds` to `pipeline.json` broke one `pipeline-ready` run on pull request 35 (50550190084): "invalid pipeline.json: unknown field". It ran from a merge commit GitHub had not rebuilt, so it used the 0.3.11 workflow with the new config. The round cap amendment warns that older plugins reject the field. It changed nothing, and later runs passed.
+- The cap's `blocked` comment puts an em dash between each finding's place and its text. That text comes from the plugin's code.
+
+Next, at the owner's word: tag `issue-pipeline--v0.3.12` on `main`, then pin the private sandbox to it and take `maxFixRounds` back out of its `pipeline.json`.
 
 ## Conventions this work followed
 
