@@ -103,13 +103,25 @@ export async function runReady({ repo, config, now = new Date(), dryRun = false,
           continue;
         }
       }
+      // A fix run that stopped to ask the owner has taken its label off and released the lock, and what it
+      // was started for is still there. The owner's reply starts the next one (lane.mjs), so none starts here.
+      if (decision.action === 'fix' && issueNumber !== null && linkedIssue().labels.includes('needs-decision')) {
+        decision = { ...decision, action: 'wait', reason: `the owner is asked on issue ${issueNumber} (needs-decision)` };
+      }
       if (decision.removeReady) act('remove label ready', () => deps.removeLabel('pr', pr.number, 'ready'));
       if (decision.action === 'fix') {
         // The label says that a fix was asked for, and the fix run takes it off once it has started. It
-        // goes on after the dispatch, so that a dispatch that failed is made again on the next pass.
+        // goes on first: a run without it would be paid for again on every pass.
         if (!pr.labels.includes('pipeline-fix')) {
-          if (!pr.labels.includes('needs-local')) act('dispatch fix run', () => deps.dispatchFix(pr.number));
           act('add label pipeline-fix', () => deps.addLabel('pr', pr.number, 'pipeline-fix'));
+          if (!pr.labels.includes('needs-local')) {
+            try {
+              act('dispatch fix run', () => deps.dispatchFix(pr.number));
+            } catch (err) {
+              act('remove label pipeline-fix', () => deps.removeLabel('pr', pr.number, 'pipeline-fix'));
+              throw err;
+            }
+          }
         }
       } else if (decision.action === 'update') {
         act('update branch', () => deps.updateBranch(pr.number));

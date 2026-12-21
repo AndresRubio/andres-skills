@@ -657,15 +657,16 @@ The owner's reply route still worked. With `needs-decision` on issue 15 and a re
 
 What changed:
 
-- `pipeline-ready` starts every fix run by dispatching `pipeline-ship` with the pull request's number, and adds the label after the dispatch. If the dispatch fails there is no label, and the next pass tries again.
+- `pipeline-ready` starts every fix run by labelling the pull request and dispatching `pipeline-ship` with its number. If the dispatch fails it takes the label off, and the next pass tries again.
+- It starts none while the linked issue has `needs-decision`. An independent review found that a fix run that stops to ask the owner would otherwise start again on the next pass, up to the cap, and that the owner's answer could get lost in between. Red CI and review findings already had that loop through the label.
 - `pipeline-ship` lost its `pull_request` trigger. The router looks the number up among the repository's open pull requests and lets through only a `pipeline/*` branch of the repository itself. Adding the label by hand no longer starts a run; `gh workflow run pipeline-ship.yml -f pr=<n>` does.
-- A pull request that conflicts and has a required check missing goes to a fix run. It used to wait for a check that GitHub never starts.
+- A pull request that conflicts and has a required check missing or skipped goes to a fix run. It used to wait for a check that GitHub never starts.
 - `restrict_untrusted_prs: "false"` is gone from `pipeline-ship`. It mattered only for pull request events.
 - Fix runs no longer need `PIPELINE_TOKEN`. Branch updates still do.
 
-A pull request that got the label from an older version and no run stays stuck after the upgrade. Take the label off and the next pass starts the run.
+A pull request that got the label from an older version and no run stays stuck after the upgrade. Take the label off and the next pass starts the run. It can still happen once after the upgrade, when a `pull_request` event runs the old `pipeline-ready.yml` from a merge commit GitHub has not rebuilt.
 
-Not yet run in Actions: a fix run started by the dispatch. The trial, at the owner's word after the merge, on the private sandbox: regenerate the workflows, make one pipeline pull request conflict with `main`, and see the next `pipeline-ready` pass start one fix run, the fix run push a merge, and the pull request become `ready`. Then the same for a `revision-needed` verdict, which used to start through the label.
+Not yet run in Actions: a fix run started by the dispatch. The trial, at the owner's word after the merge, on the private sandbox: regenerate the workflows, make one pipeline pull request conflict with `main`, and see the next `pipeline-ready` pass start one fix run, the fix run push a merge, and the pull request become `ready`. Read `mergeable` right after the fix run's push, to see whether GitHub still says `CONFLICTING` for a moment. Then the same for a `revision-needed` verdict, which used to start through the label.
 
 ## Conventions this work followed
 

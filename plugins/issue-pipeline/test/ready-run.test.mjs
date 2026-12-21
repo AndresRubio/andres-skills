@@ -64,7 +64,7 @@ test('revision needed starts one fix run and labels the PR; a second pass does n
   const pr = basePr({ statusCheckRollup: [run('test', 'SUCCESS'), run('pipeline-review', 'FAILURE')] });
   const first = fakeDeps({ prs: [pr], comments: verdictComment('revision-needed', [{ file: 'a', line: 1, severity: 'Important', kind: 'unambiguous', problem: 'p', impact: 'i', correction: 'c' }]) });
   await runReady({ repo: REPO, config, now: NOW, run: 'local' }, first.deps);
-  assert.deepEqual(first.calls, [['dispatchFix', 7], ['addLabel', 'pr', 7, 'pipeline-fix']]);
+  assert.deepEqual(first.calls, [['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]]);
   const second = fakeDeps({ prs: [{ ...pr, labels: ['pipeline-fix'] }], comments: first.deps.fetchPrComments() });
   await runReady({ repo: REPO, config, now: NOW, run: 'local' }, second.deps);
   assert.deepEqual(second.calls, []);
@@ -98,23 +98,47 @@ test('behind base removes ready and updates the branch; conflict removes ready a
   assert.deepEqual(behind.calls, [['removeLabel', 'pr', 7, 'ready'], ['updateBranch', 7]]);
   const conflict = fakeDeps({ prs: [basePr({ mergeable: 'CONFLICTING', labels: ['ready'] })], comments: verdictComment('accepted') });
   await runReady({ repo: REPO, config, now: NOW, run: 'local' }, conflict.deps);
-  assert.deepEqual(conflict.calls, [['removeLabel', 'pr', 7, 'ready'], ['dispatchFix', 7], ['addLabel', 'pr', 7, 'pipeline-fix']]);
+  assert.deepEqual(conflict.calls, [['removeLabel', 'pr', 7, 'ready'], ['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]]);
 });
 
 test('a fix run is dispatched whatever GitHub says about the merge, since a label starts none on a conflict', async () => {
   for (const mergeable of ['MERGEABLE', 'CONFLICTING', 'UNKNOWN']) {
     const { deps, calls } = fakeDeps({ prs: [reviewRed({ labels: [], mergeable })], comments: revision });
     const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
-    assert.deepEqual(calls, [['dispatchFix', 7], ['addLabel', 'pr', 7, 'pipeline-fix']], mergeable);
-    assert.deepEqual(r.actions[0].done, ['dispatch fix run', 'add label pipeline-fix']);
+    assert.deepEqual(calls, [['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]], mergeable);
+    assert.deepEqual(r.actions[0].done, ['add label pipeline-fix', 'dispatch fix run']);
   }
 });
 
-test('a dispatch that fails leaves no label, so that the next pass asks again', async () => {
+test('a dispatch that fails takes the label off again, so that the next pass asks again', async () => {
   const { deps, calls } = fakeDeps({ prs: [basePr({ mergeable: 'CONFLICTING' })], comments: verdictComment('accepted') });
   deps.dispatchFix = () => { throw new Error('HTTP 503'); };
   const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
-  assert.deepEqual([r.actions[0].action, r.actions[0].reason, r.actions[0].done, calls], ['error', 'HTTP 503', [], []]);
+  assert.deepEqual([r.actions[0].action, r.actions[0].reason], ['error', 'HTTP 503']);
+  assert.deepEqual(calls, [['addLabel', 'pr', 7, 'pipeline-fix'], ['removeLabel', 'pr', 7, 'pipeline-fix']]);
+});
+
+test('a PR that cannot be labelled gets no fix run, or every pass would pay for another one', async () => {
+  const { deps, calls } = fakeDeps({ prs: [basePr({ mergeable: 'CONFLICTING' })], comments: verdictComment('accepted') });
+  deps.addLabel = () => { throw new Error('Resource not accessible by personal access token'); };
+  const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
+  assert.deepEqual([r.actions[0].action, calls], ['error', []]);
+});
+
+test('no fix run starts while the owner is asked on the linked issue', async () => {
+  // A fix run that stops to ask has taken pipeline-fix off and released its lock, and the conflict, the
+  // red check or the verdict is still there. The owner's reply is what starts the next run.
+  const asked = issue(['pipeline', 'needs-decision']);
+  for (const [pr, comments] of [
+    [basePr({ mergeable: 'CONFLICTING', labels: ['ready'] }), verdictComment('accepted')],
+    [basePr({ labels: ['ready'], statusCheckRollup: [run('test', 'FAILURE'), run('pipeline-review', 'SUCCESS')] }), verdictComment('accepted')],
+    [reviewRed(), revision],
+  ]) {
+    const { deps, calls } = fakeDeps({ prs: [pr], comments, issue: asked });
+    const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
+    assert.deepEqual([r.actions[0].action, r.actions[0].reason], ['wait', 'the owner is asked on issue 5 (needs-decision)']);
+    assert.deepEqual(calls, [['removeLabel', 'pr', 7, 'ready']]);
+  }
 });
 
 test('a needs-local PR gets the label for the local runner and no dispatch', async () => {
@@ -126,7 +150,7 @@ test('a needs-local PR gets the label for the local runner and no dispatch', asy
 test('red CI asks for a fix; pending waits; drafts, forks and other branches are skipped; disabled does nothing', async () => {
   const red = fakeDeps({ prs: [basePr({ statusCheckRollup: [run('test', 'FAILURE'), run('pipeline-review', 'SUCCESS')] })], comments: verdictComment('accepted') });
   await runReady({ repo: REPO, config, now: NOW, run: 'local' }, red.deps);
-  assert.deepEqual(red.calls, [['dispatchFix', 7], ['addLabel', 'pr', 7, 'pipeline-fix']]);
+  assert.deepEqual(red.calls, [['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]]);
   const pending = fakeDeps({ prs: [basePr({ statusCheckRollup: [run('test', 'SUCCESS'), { __typename: 'CheckRun', name: 'pipeline-review', status: 'IN_PROGRESS', conclusion: null }] })], comments: [] });
   const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, pending.deps);
   assert.deepEqual([r.actions[0].action, pending.calls], ['wait', []]);
@@ -218,7 +242,7 @@ test('the CLI no longer takes --config-file and requires --repo-root', () => {
 test('a stale ready label is removed when the head is no longer green', async () => {
   const red = fakeDeps({ prs: [basePr({ labels: ['ready'], statusCheckRollup: [run('test', 'FAILURE'), run('pipeline-review', 'SUCCESS')] })], comments: verdictComment('accepted') });
   await runReady({ repo: REPO, config, now: NOW, run: 'local' }, red.deps);
-  assert.deepEqual(red.calls, [['removeLabel', 'pr', 7, 'ready'], ['dispatchFix', 7], ['addLabel', 'pr', 7, 'pipeline-fix']]);
+  assert.deepEqual(red.calls, [['removeLabel', 'pr', 7, 'ready'], ['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]]);
   const pending = fakeDeps({ prs: [basePr({ labels: ['ready'], statusCheckRollup: [run('test', 'SUCCESS'), { __typename: 'CheckRun', name: 'pipeline-review', status: 'IN_PROGRESS', conclusion: null }] })], comments: [] });
   const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, pending.deps);
   assert.deepEqual([r.actions[0].action, pending.calls], ['wait', [['removeLabel', 'pr', 7, 'ready']]]);
@@ -247,7 +271,7 @@ test('without pipeline-working, or with a lock older than lockTtlHours, the fix 
     const { deps, calls } = fakeDeps({ prs: [reviewRed()], comments: revision, issue: iss });
     const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
     assert.equal(r.actions[0].action, 'fix');
-    assert.deepEqual(calls, [['removeLabel', 'pr', 7, 'ready'], ['dispatchFix', 7], ['addLabel', 'pr', 7, 'pipeline-fix']]);
+    assert.deepEqual(calls, [['removeLabel', 'pr', 7, 'ready'], ['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]]);
   }
 });
 
@@ -256,7 +280,7 @@ test('a PR without a linked issue is not gated by any lock', async () => {
   deps.fetchIssue = () => { throw new Error('should not fetch'); };
   const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
   assert.equal(r.actions[0].action, 'fix');
-  assert.deepEqual(calls, [['dispatchFix', 7], ['addLabel', 'pr', 7, 'pipeline-fix']]);
+  assert.deepEqual(calls, [['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]]);
 });
 
 test('a PR that would be ready but is behind its base (compare API) gets a branch update instead (final review I8)', async () => {
@@ -366,7 +390,7 @@ test('a PR behind its base (compare API) while its review still runs gets the ba
   // would pay for a review of a head the fix is about to replace.
   const fixing = fakeDeps({ prs: [basePr({ statusCheckRollup: [run('test', 'SUCCESS'), run('pipeline-review', 'FAILURE')] })], comments: revision, behindBy: 2 });
   const f = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, fixing.deps);
-  assert.deepEqual([f.actions[0].action, fixing.compares, fixing.calls], ['fix', [], [['dispatchFix', 7], ['addLabel', 'pr', 7, 'pipeline-fix']]]);
+  assert.deepEqual([f.actions[0].action, fixing.compares, fixing.calls], ['fix', [], [['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]]]);
 });
 
 test('a waiting PR that GitHub cannot merge cleanly, or has not judged yet, is left to wait and is not compared', async () => {
@@ -400,7 +424,7 @@ test('the CLI reads each pull request with its checks through ISSUE_PIPELINE_CHE
   assert.deepEqual(ghTokens(dir), ['pipeline-token', 'workflow-token', 'pipeline-token']);
 });
 
-test('the CLI starts the fix run of a conflicting PR by dispatching pipeline-ship with its number, then labels it', () => {
+test('the CLI labels a conflicting PR and starts its fix run by dispatching pipeline-ship with its number', () => {
   const dir = fakeGh({
     ...waitingRoutes(),
     [`pr view 7 --repo ${REPO} --json ${PR_CHECKS_FIELDS}`]: basePr({ body: 'no link', mergeable: 'CONFLICTING', statusCheckRollup: [run('test', 'SUCCESS')] }),
@@ -410,8 +434,8 @@ test('the CLI starts the fix run of a conflicting PR by dispatching pipeline-shi
   const { root } = makeRepoWithOrigin({ '.claude/pipeline.json': JSON.stringify({ tracker: { type: 'github' }, ciChecks: ['test'] }) });
   const r = runCli(['ready', '--repo', REPO, '--repo-root', root], { env: { PATH: `${dir}:${process.env.PATH}` } });
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.deepEqual(r.json().actions, [{ pr: 7, action: 'fix', reason: 'conflict', done: ['dispatch fix run', 'add label pipeline-fix'] }]);
-  assert.deepEqual(ghCalls(dir).slice(-2), [`workflow run pipeline-ship.yml --repo ${REPO} -f pr=7`, `pr edit 7 --repo ${REPO} --add-label pipeline-fix`]);
+  assert.deepEqual(r.json().actions, [{ pr: 7, action: 'fix', reason: 'conflict', done: ['add label pipeline-fix', 'dispatch fix run'] }]);
+  assert.deepEqual(ghCalls(dir).slice(-2), [`pr edit 7 --repo ${REPO} --add-label pipeline-fix`, `workflow run pipeline-ship.yml --repo ${REPO} -f pr=7`]);
 });
 
 test('without ISSUE_PIPELINE_CHECKS_TOKEN, or with it empty, the pull request read uses GH_TOKEN like every other call', () => {
@@ -441,7 +465,7 @@ test('the third revision-needed head still gets a fix run; the fourth goes to th
   const third = fakeDeps({ prs: [reviewRed()], comments: revisionRoundsOn(3), issue: idle() });
   const t = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, third.deps);
   assert.deepEqual([t.actions[0].action, t.actions[0].reason], ['fix', 'review']);
-  assert.deepEqual(third.calls, [['removeLabel', 'pr', 7, 'ready'], ['dispatchFix', 7], ['addLabel', 'pr', 7, 'pipeline-fix']]);
+  assert.deepEqual(third.calls, [['removeLabel', 'pr', 7, 'ready'], ['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]]);
 
   const bodies = [];
   const fourth = fakeDeps({ prs: [reviewRed()], comments: revisionRoundsOn(4), issue: idle() });
@@ -490,7 +514,7 @@ test('heads that ended accepted or went to the owner are not rounds, so the cap 
   ];
   const { deps, calls } = fakeDeps({ prs: [reviewRed({ labels: [] })], comments: mixed, issue: idle() });
   const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
-  assert.deepEqual([r.actions[0].action, calls], ['fix', [['dispatchFix', 7], ['addLabel', 'pr', 7, 'pipeline-fix']]]);
+  assert.deepEqual([r.actions[0].action, calls], ['fix', [['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]]]);
 });
 
 test('blockedBody keeps its text for a human decision and says what happened when the cap is reached', () => {

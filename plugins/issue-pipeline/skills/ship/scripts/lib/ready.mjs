@@ -20,7 +20,7 @@ function entryTime(e) {
 
 // The rollup keeps every run of a check for the commit (re-runs, other suites), so only the
 // newest entry for the name is judged; entries tied for newest (or all without a timestamp)
-// fall back to: any failure wins, then any pending.
+// fall back to: any failure wins, then any pending, then any that ended without a result (skipped).
 export function checkState(rollup, name) {
   const all = (rollup ?? []).filter((e) => (e.__typename === 'StatusContext' ? e.context : e.name) === name);
   if (all.length === 0) return 'missing';
@@ -30,10 +30,12 @@ export function checkState(rollup, name) {
     if (e.__typename === 'StatusContext') return FAILURE_STATES.has(e.state) ? 'failure' : e.state === 'SUCCESS' ? 'success' : 'pending';
     if (e.status && e.status !== 'COMPLETED') return 'pending';
     if (e.conclusion === 'SUCCESS') return 'success';
-    return FAILURE_CONCLUSIONS.has(e.conclusion) ? 'failure' : 'pending';
+    if (FAILURE_CONCLUSIONS.has(e.conclusion)) return 'failure';
+    return e.conclusion ? 'skipped' : 'pending';
   });
   if (states.includes('failure')) return 'failure';
   if (states.includes('pending')) return 'pending';
+  if (states.includes('skipped')) return 'skipped';
   return 'success';
 }
 
@@ -79,10 +81,10 @@ export function decideReady({ pr, config, verdict, revisionRounds = 0 }) {
   // means GitHub has yet to say.
   if (pr.mergeable === 'MERGEABLE' && pr.mergeStateStatus === 'BEHIND') return { action: 'update', reason: 'behind base', ...stale };
   const notDone = [...config.ciChecks, REVIEW_CHECK].filter((name) => checkState(pr.statusCheckRollup, name) !== 'success');
-  // GitHub starts no pull_request workflow while the branch conflicts, so a missing check never comes.
-  // One that already runs is waited for: its result goes to the same fix run.
-  const missing = notDone.every((name) => checkState(pr.statusCheckRollup, name) === 'missing');
-  if (pr.mergeable === 'CONFLICTING' && missing) return { action: 'fix', reason: 'conflict', ...stale };
+  // GitHub starts no pull_request workflow while the branch conflicts, so a check that is missing or was
+  // skipped never comes. One that is still running is waited for: its result goes to the same fix run.
+  const running = notDone.some((name) => checkState(pr.statusCheckRollup, name) === 'pending');
+  if (pr.mergeable === 'CONFLICTING' && !running) return { action: 'fix', reason: 'conflict', ...stale };
   if (notDone.length) return { action: 'wait', reason: `not success yet: ${notDone.join(', ')}`, ...stale };
   // GitHub computes mergeability lazily; UNKNOWN (common right after the base moves) is not "clean".
   if (pr.mergeable === 'UNKNOWN' || pr.mergeStateStatus === 'UNKNOWN') return { action: 'wait', reason: 'merge state not computed yet', ...stale };
