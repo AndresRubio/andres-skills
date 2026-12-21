@@ -63,17 +63,17 @@ Run the script that sits next to this file, from the repository being audited:
 python3 <this skill's folder>/scripts/scan.py .
 ```
 
-It prints JSON listing the main languages, the agent instruction files, the commands that check the code, commit hooks, CI workflows, linter configs and whether each has a rule limiting complexity, verify skills, folders of specs or decisions, issue-pipeline files and feature-flag libraries. It reports what exists and leaves the judgment to you. An empty list means the script found nothing in the usual places, so look once by hand before reporting a gap.
+It prints JSON listing the main languages, the agent instruction files, the commands that check the code, commit hooks, CI workflows, linter configs and whether each has a rule limiting complexity, verify skills, folders of specs or decisions, issue-pipeline files and feature-flag libraries. It reports what exists and leaves the judgment to you. An empty list means the script found nothing in the usual places, so look once by hand before reporting a gap. `unreadable` lists files it could not read or parse; open each one yourself, because the script treated it as empty. `fileSource` is `walk` when the folder is no git repository, and the list then includes files git would have ignored.
 
 ### 2. Read what the script can't see
 
-Quality drift doesn't show in a file listing. Look at where the code is changing most and how large those files have become:
+Slop already in the code, and drift over time, don't show in a file listing. Look at where the code is changing most and how large those files have become:
 
 ```bash
 git log --since='3 months ago' --name-only --format= | sort | uniq -c | sort -rn | head -20
 ```
 
-Open the three or four files at the top that hold source code. Note functions that have grown long, helpers that duplicate each other and code nothing calls. Check also whether lint or type suppressions are piling up, since each one is a check that was switched off.
+Open the three or four files at the top that hold source code. When the history is too short to rank them, open the largest source files. Note functions that have grown long, helpers that duplicate each other and code nothing calls. Check also whether lint or type suppressions are piling up, since each one is a check that was switched off.
 
 ### 3. Judge each practice
 
@@ -81,7 +81,7 @@ Open the three or four files at the top that hold source code. Note functions th
 |---|---|---|
 | Work can start without a person typing a prompt (forward pressure) | `pipeline` | `/issue-pipeline:setup`, if the user wants issues to become pull requests on their own. Many repositories don't need this. |
 | Problems are caught before a person looks (back pressure) | `checkCommands`, `commitHooks`, `ci` | One command that runs tests, lint and types, named `scripts/check.sh` or a `check` script in `package.json` so the check-gate mod picks it up. Then CI that runs the same command. |
-| Fixed rules stop slop in code | `linters`, and `complexityRule` on each | The `slop-guard` mod (`plugins/slop-guard/` in AndresRubio/andres-skills) checks the lines an edit adds in any repository, with or without a linter, and refuses a commit on its strong rules; say so when it isn't enabled. In the repository itself, a linter for each main language, with limits on complexity and function length. For TypeScript the talk points to [dmmulroy/anti-slop](https://github.com/dmmulroy/anti-slop), a set of Oxlint rules, and to [Factory-AI/eslint-plugin](https://github.com/Factory-AI/eslint-plugin), whose rules mostly fit Factory's own layout and are better read for ideas. For Python it points to the rules of [SlopCodeBench](https://github.com/SprocketLab/slop-code-bench), packaged as a checker in [gabeorlanski/scb-check](https://github.com/gabeorlanski/scb-check). The four repositories existed on 2026-12-19. |
+| Fixed rules stop slop in code | `linters`, and `complexityRule` on each | The `slop-guard` mod (`plugins/slop-guard/` in AndresRubio/andres-skills) checks the lines an edit adds in any repository, with or without a linter, and refuses a commit on its strong rules. `claude plugin list` shows whether it is enabled; say so when it isn't, and say you couldn't tell when the command isn't available. In the repository itself, a linter for each main language, with limits on complexity and function length. For TypeScript the talk points to [dmmulroy/anti-slop](https://github.com/dmmulroy/anti-slop), a set of Oxlint rules, and to [Factory-AI/eslint-plugin](https://github.com/Factory-AI/eslint-plugin), whose rules mostly fit Factory's own layout and are better read for ideas. For Python it points to the rules of [SlopCodeBench](https://github.com/SprocketLab/slop-code-bench), packaged as a checker in [gabeorlanski/scb-check](https://github.com/gabeorlanski/scb-check). The four repositories existed on 2026-12-19. |
 | The agent can run and see the app | `verifySkills` | `/create-verification-skill`, which the user starts. |
 | Decisions live with the code | `decisionFolders`, `instructions` | An `AGENTS.md`, and a folder for specs or decision records. |
 | The codebase isn't drifting | Step 2 | A named cleanup, one file or one abstraction at a time, each as its own small change. |
@@ -92,4 +92,4 @@ Order the gaps by how much slop each lets through. A repository with no check co
 
 ### 4. Report
 
-Give the user one table: the practice, whether it is in place, the evidence (a path or a command's output) and the fix you would offer. Under it, write two or three sentences on what you saw in step 2. End with one question: which gap to fix first, with your recommendation.
+Give the user one table with a row for every practice, gaps first in the order above: the practice, whether it is in place (yes, partly or no), the evidence (a path or a command's output) and the fix you would offer. A practice the repository doesn't need yet keeps its row and says so. Under it, write two or three sentences on what you saw in step 2. End with one question: which gap to fix first, with your recommendation.

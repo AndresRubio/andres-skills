@@ -49,28 +49,42 @@ MANIFESTS = ("package.json", "pyproject.toml", "requirements.txt", "go.mod", "Ca
 HOOK_PATHS = (".pre-commit-config.yaml", ".githooks", ".husky", "lefthook.yml")
 
 
-def tracked_files(repo):
-    """Paths relative to repo: what git tracks or would add, else a walk of the folder."""
+def tracked_files(root):
+    """(paths relative to root, where they came from): what git tracks or would add,
+    else a walk of the folder when root is no repository or git is missing."""
     try:
-        r = subprocess.run(["git", "-C", repo, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        r = subprocess.run(["git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
                            capture_output=True, text=True)
     except OSError:
         r = None
     if r is not None and r.returncode == 0:
-        return [p for p in r.stdout.split("\0") if p and os.path.isfile(os.path.join(repo, p))]
+        return [p for p in r.stdout.split("\0") if p and os.path.isfile(os.path.join(root, p))], "git"
     found = []
-    for folder, dirs, files in os.walk(repo):
+    for folder, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
-        found += [os.path.relpath(os.path.join(folder, f), repo) for f in files]
-    return found
+        found += [os.path.relpath(os.path.join(folder, f), root) for f in files]
+    return found, "walk"
 
 
-def read(repo, path):
-    try:
-        with open(os.path.join(repo, path), encoding="utf-8", errors="replace") as fh:
-            return fh.read()
-    except OSError:
-        return ""
+class Repo:
+    """A repository's file list, plus the files the scan could not read or parse.
+
+    A file that can't be read looks the same as one with nothing in it, so each one is
+    kept in `unreadable` and printed: the reader then knows which answers to distrust.
+    """
+
+    def __init__(self, root):
+        self.root = root
+        self.files, self.file_source = tracked_files(root)
+        self.unreadable = set()
+
+    def read(self, path):
+        try:
+            with open(os.path.join(self.root, path), encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except OSError:
+            self.unreadable.add(path)
+            return ""
 
 
 def matches(name, pattern):
@@ -82,45 +96,74 @@ def languages(files):
     return [{"language": lang, "files": n} for lang, n in counts.most_common(4)]
 
 
-def check_commands(repo, files):
+def package_scripts(repo):
+    try:
+        scripts = json.loads(repo.read("package.json")).get("scripts", {})
+    except (ValueError, AttributeError):
+        repo.unreadable.add("package.json")
+        return {}
+    return scripts if isinstance(scripts, dict) else {}
+
+
+def check_commands(repo):
+    files = set(repo.files)
     found = []
     if "scripts/check.sh" in files:
         found.append("scripts/check.sh")
     if "package.json" in files:
-        try:
-            scripts = json.loads(read(repo, "package.json")).get("scripts", {})
-        except (ValueError, AttributeError):
-            scripts = {}
+        scripts = package_scripts(repo)
         found += [f"package.json: {name}" for name in CHECK_SCRIPTS if name in scripts]
     if "Makefile" in files:
-        targets = set(re.findall(r"(?m)^([A-Za-z][\w-]*):", read(repo, "Makefile")))
+        targets = set(re.findall(r"(?m)^([A-Za-z][\w-]*):", repo.read("Makefile")))
         found += [f"Makefile: {name}" for name in CHECK_SCRIPTS if name in targets]
     found += [f for f in ("tox.ini", "noxfile.py", "justfile", "Taskfile.yml") if f in files]
     return found
 
 
-def linters(repo, files):
+def settings(text):
+    """Config text without its whole-line `#` and `//` comments, so a rule that is only
+    named in a comment doesn't count as set."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(("#", "//")))
+
+
+def toml_tables(text, marker):
+    """The lines of the TOML tables whose header starts with marker: `[tool.ruff` takes
+    `[tool.ruff]` and `[tool.ruff.lint]` and stops at the next table."""
+    kept, inside = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith("["):
+            inside = line.lstrip().startswith(marker)
+        if inside:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def linters(repo):
     """[{linter, config, complexityRule}] for each linter config in the repo."""
     found = []
-    for path in files:
+
+    def add(linter, path, text):
+        found.append({"linter": linter, "config": path, "complexityRule": bool(COMPLEXITY.search(settings(text)))})
+
+    for path in repo.files:
         name = os.path.basename(path)
         for pattern, linter in LINTER_FILES.items():
             if matches(name, pattern):
-                found.append({"linter": linter, "config": path,
-                              "complexityRule": bool(COMPLEXITY.search(read(repo, path)))})
+                add(linter, path, repo.read(path))
         if name == "pyproject.toml":
-            text = read(repo, path)
+            text = repo.read(path)
             for linter, marker in PYPROJECT_LINTERS.items():
-                if marker in text:
-                    section = text[text.index(marker):]
-                    found.append({"linter": linter, "config": path,
-                                  "complexityRule": bool(COMPLEXITY.search(section))})
+                tables = toml_tables(text, marker)
+                if tables:
+                    add(linter, path, tables)
     return sorted(found, key=lambda entry: (entry["config"], entry["linter"]))
 
 
-def flag_libraries(repo, files):
-    text = "\n".join(read(repo, f) for f in files if os.path.basename(f) in MANIFESTS).lower()
-    return [lib for lib in FLAG_LIBRARIES if lib in text]
+def flag_libraries(repo):
+    """Flag libraries named in a manifest as a word of their own: `posthog-js` counts,
+    `unleashed` doesn't."""
+    text = "\n".join(repo.read(f) for f in repo.files if os.path.basename(f) in MANIFESTS).lower()
+    return [lib for lib in FLAG_LIBRARIES if re.search(rf"(?<![a-z0-9]){lib}(?![a-z0-9])", text)]
 
 
 def decision_folders(files):
@@ -134,25 +177,29 @@ def decision_folders(files):
     return sorted(found)
 
 
-def scan(repo):
-    files = tracked_files(repo)
+def scan(root):
+    repo = Repo(root)
+    files = repo.files
     file_set = set(files)
     top_dirs = {f.split("/")[0] for f in files if "/" in f}
     workflows = sorted(f for f in files if f.startswith(".github/workflows/") and f.endswith((".yml", ".yaml")))
-    return {
-        "repo": os.path.abspath(repo),
+    found = {
+        "repo": os.path.abspath(root),
+        "fileSource": repo.file_source,
         "languages": languages(files),
         "instructions": sorted(f for f in ("AGENTS.md", "CLAUDE.md") if f in file_set),
-        "checkCommands": check_commands(repo, file_set),
+        "checkCommands": check_commands(repo),
         "commitHooks": [p for p in HOOK_PATHS if p in file_set or p in top_dirs],
         "ci": workflows + [f for f in (".gitlab-ci.yml", ".circleci/config.yml") if f in file_set],
-        "linters": linters(repo, files),
+        "linters": linters(repo),
         "verifySkills": sorted(f for f in files if re.match(r"\.claude/skills/verify-[^/]+/SKILL\.md$", f)),
         "decisionFolders": decision_folders(files),
         "pipeline": sorted(f for f in files
                            if f == ".claude/pipeline.json" or f.startswith(".github/workflows/pipeline-")),
-        "featureFlagLibraries": flag_libraries(repo, files),
+        "featureFlagLibraries": flag_libraries(repo),
     }
+    found["unreadable"] = sorted(repo.unreadable)
+    return found
 
 
 def main(argv):
