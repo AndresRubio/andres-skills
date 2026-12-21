@@ -13,6 +13,18 @@ HOOK = os.path.join(HOOKS, "slop_guard.py")
 SWALLOW = "try:\n    run()\nexcept Exception:\n    pass\n"
 WEAK = 'label = "value %s" % x\n'
 CLEAN = "x = 1\n"
+# A file that shares the swallowed handler with old.py and little else.
+UNRELATED = (
+    "def fetch(url, retries):\n"
+    "    client = connect(url)\n"
+    "    for attempt in range(retries):\n"
+    "        try:\n"
+    "            return client.get()\n"
+    "        except Exception:\n"
+    "            pass\n"
+    "        client.reset()\n"
+    "    client.close()\n"
+    "    return None\n")
 
 
 def run_hook(mode, payload, cwd):
@@ -113,6 +125,16 @@ class PostTest(RepoTest):
         text = body + WEAK
         path = self.write("long.py", text)
         self.assertIn("long.py:6001 [P1]", self.post("Write", file_path=path, content=text))
+
+    def test_a_write_git_cannot_compare_says_so_on_stderr(self):
+        path = self.write("old.py", SWALLOW + WEAK)
+        with open(os.path.join(self.repo, ".git", "info", "attributes"), "w") as f:
+            f.write("*.py diff=boom\n")
+        git(self.repo, "config", "diff.boom.textconv", "false")
+        payload = {"tool_name": "Write", "tool_input": {"file_path": path}, "cwd": self.repo}
+        result = run_hook("post", payload, self.repo)
+        self.assertEqual((0, ""), (result.returncode, result.stdout))
+        self.assertIn("was not checked", result.stderr)
 
     def test_files_that_are_not_checked(self):
         for name in ("notes.md", "node_modules/pkg/index.js", "tests/fixtures/bad.py", "data.json"):
@@ -240,6 +262,39 @@ class CommitTest(RepoTest):
         self.assertIn("renamed.py:5 [G1 strong]", reason)
         self.assertNotIn("renamed.py:3", reason)
 
+    def test_deleting_a_file_does_not_excuse_the_same_line_elsewhere(self):
+        git(self.repo, "rm", "-q", "old.py")
+        self.stage("fetch.py", UNRELATED)
+        self.assertIn("fetch.py:6 [P3 strong]", self.decide('git commit -m "swap"'))
+
+    def test_a_small_removed_file_inside_a_larger_new_one_is_no_move(self):
+        git(self.repo, "rm", "-q", "old.py")
+        self.stage("big.py", "".join(f"prepare_{k}()\n" for k in range(6)) + SWALLOW)
+        self.assertIn("big.py:9 [P3 strong]", self.decide('git commit -m "grow"'))
+
+    def test_a_file_the_commit_only_changes_is_never_a_move(self):
+        self.stage("kept.py", CLEAN)
+        git(self.repo, "commit", "-q", "-m", "kept")
+        git(self.repo, "rm", "-q", "old.py")
+        self.stage("kept.py", CLEAN + SWALLOW)
+        self.assertIn("kept.py:4 [P3 strong]", self.decide('git commit -m "fold in"'))
+
+    def test_a_removed_file_excuses_one_copy_only(self):
+        git(self.repo, "rm", "-q", "old.py")
+        self.stage("one.py", SWALLOW)
+        self.stage("two.py", SWALLOW)
+        reason = self.decide('git commit -m "two copies"')
+        self.assertEqual(1, reason.count("[P3 strong]"), reason)
+
+    def test_a_file_moved_by_hand_and_added_in_the_command_is_old_lines(self):
+        os.rename(os.path.join(self.repo, "old.py"), os.path.join(self.repo, "renamed.py"))
+        self.assertIsNone(self.decide('git add -A && git commit -m "move"'))
+
+    def test_a_moved_file_may_change_its_indent(self):
+        git(self.repo, "rm", "-q", "old.py")
+        self.stage("renamed.py", "def go():\n" + "".join(f"    {line}\n" for line in SWALLOW.splitlines()))
+        self.assertIsNone(self.decide('git commit -m "wrap"'))
+
     def test_a_diff_git_cannot_make_lets_the_file_through(self):
         self.stage("old.py", SWALLOW + "y = 2\n")
         with open(os.path.join(self.repo, ".git", "info", "attributes"), "w") as f:
@@ -298,6 +353,13 @@ class DiffAndFileTest(RepoTest):
     def test_diff_reads_a_renamed_file_as_old_lines(self):
         git(self.repo, "mv", "old.py", "renamed.py")
         self.assertEqual((0, ""), (self.run_mode("diff").returncode, self.run_mode("diff").stdout))
+
+    def test_diff_still_reads_a_new_file_when_another_is_deleted(self):
+        os.remove(os.path.join(self.repo, "old.py"))
+        self.write("fetch.py", UNRELATED)
+        result = self.run_mode("diff")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("fetch.py:6 [P3 strong]", result.stdout)
 
     def test_diff_with_nothing_changed_and_outside_a_repository(self):
         self.assertEqual(0, self.run_mode("diff").returncode)

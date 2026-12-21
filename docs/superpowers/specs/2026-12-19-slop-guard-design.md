@@ -256,7 +256,7 @@ Two more differences from the text above:
 
 A reviewer tried to break the strong rules on realistic code before the pull request was merged. It found no blocker and these faults, all fixed with a test each:
 
-- A `git mv` of a file was refused for the lines the file already had, because git showed the new path as wholly added. A line that a file removed by the same change already had no longer counts, on commit and in `diff`.
+- A `git mv` of a file was refused for the lines the file already had, because git showed the new path as wholly added. A moved file's old lines no longer count, on commit and in `diff`. How a move is recognised changed once more afterwards, described under "After the first fix for moved files".
 - When git could not make the diff in a repository that has commits, the whole file was checked, so old lines could refuse a commit. Those files are now let through. A whole file is read only when it is new or the repository has no commit yet.
 - G1 still read honest comments as placeholders: a spread in a doc comment (`...rest props are forwarded`), "Existing keys are left unchanged", "The payload is truncated for brevity before logging". The stand-in word now needs a space after the ellipsis, and the other shapes need a word for code (code, imports, methods and the like) and take the whole comment.
 - G2 flagged "Here is the new state after the reducer runs". The phrase now needs a noun such as code, version or function after it. A bare "I fixed" has to open the comment, since warhammer writes "(I fixed, OLD-77)" about a column named I.
@@ -271,6 +271,16 @@ A reviewer tried to break the strong rules on realistic code before the pull req
 The same review found comments the strong rules missed, now caught: "rest of code", "(existing code)", "... keep existing code", "Keep the rest unchanged", and chat residue written with a curly apostrophe.
 
 Known and left: an Edit whose new text also appears elsewhere in the file reports those other places too, which only affects the advice on write. On Python 3.9, which macOS ships, a file that uses `match` does not parse, so the Python rules skip it and the comment rules still run.
+
+### After the first fix for moved files
+
+The fix above dropped any finding whose line also stood in a file the same change removed. Code repeats short lines such as `except Exception:` across files, so deleting one file with a swallowed exception let a new one through in an unrelated file. The owner's review of the session found it before the merge.
+
+A move is now recognised file by file. A flagged file that the base commit does not have is compared with each removed code file. It counts as that file under a new name when at least half of the longer file's lines are in both, indent and blank lines aside, which is how git scores a rename. The file is then checked on the lines its old copy did not have. A removed file stands for one new file, the one it matches best, so a second copy is new code. Git's own rename detection is not used because the hook runs before a `git add` in the same command, when the new file is still untracked.
+
+What this leaves: code moved out of a deleted file into a file that already existed counts as added, and a small file pasted into a much larger new one does too. Both refuse the commit when the lines break a strong rule, and `SLOP_OK=1` passes them. A near copy of a deleted file under a new name is treated as a move, as git would treat it.
+
+Three smaller changes went in with it. A git that times out is no longer read as a repository with no commits, which would have had whole files checked; only git answering that there is no HEAD counts. A Write that git cannot compare with HEAD still gets no advice, and now says so on stderr. The `# noqa: E402` comments in `hooks/slop_guard.py` are gone, since ruff allows imports after a `sys.path` line; the two in `tests/helpers.py` are needed and carry their reason.
 
 P8 keeps the limits of complexity 10 and 60 lines, which the owner has not confirmed. They are two constants at the top of `hooks/rules/python_ast.py`.
 

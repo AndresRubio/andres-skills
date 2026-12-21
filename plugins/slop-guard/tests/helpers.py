@@ -5,8 +5,8 @@ import sys
 HOOKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks")
 sys.path.insert(0, HOOKS)
 
-from rules import check_source  # noqa: E402
-from source_text import Source  # noqa: E402
+from rules import check_source  # noqa: E402 (the path line above has to run first)
+from source_text import Source  # noqa: E402 (same)
 
 
 def lines(rule_id, path, text, added=None, before=None):

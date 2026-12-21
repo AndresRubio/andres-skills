@@ -31,16 +31,19 @@ import sys
 
 # The tests load this file by path, so its folder is not on sys.path by itself.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from commit_scope import (  # noqa: E402 (the path line above has to run first)
+from commit_scope import (
     ENV_WORD, added_lines, commit_files, commit_scopes, git_call, git_names, git_top,
     index_texts, run_git, shell_steps)
-from rules import check_source, describe  # noqa: E402
-from source_text import Source, is_code_file, is_generated, language_of  # noqa: E402
+from rules import check_source, describe
+from source_text import Source, is_code_file, is_generated, language_of
 
 MAX_SHOWN = 8
 OK_WORD = "SLOP_OK=1"
 GIT_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
 REMOVED = ("diff", "--no-renames", "--name-only", "--diff-filter=D", "-z")
+# A new file is a removed one under another name when this share of the longer file's
+# lines is in both, which is how git scores a rename and where it draws the line.
+SAME_FILE = 0.5
 
 
 def report(findings):
@@ -103,15 +106,20 @@ def edited_lines(text, edits):
 
 def lines_since_head(path):
     """The line numbers a tracked file has that HEAD's copy does not, asked of git, which
-    stays fast on a long file. Empty when git cannot say."""
+    stays fast on a long file. When git cannot say, the write gets no advice and stderr
+    says why."""
     full = os.path.realpath(path)
     try:
         top = git_top(os.path.dirname(full))
         name = os.path.relpath(full, os.path.realpath(top))
         lines = added_lines(top, [name], cached=False)
     except GIT_ERRORS:
+        lines = None
+    if lines is None:
+        print(f"slop-guard: git could not compare {path} with HEAD, so this write was not checked",
+              file=sys.stderr)
         return set()
-    return set() if lines is None else lines.get(name, set())
+    return lines.get(name, set())
 
 
 def written_lines(tool_name, tool_input, text, path, before):
@@ -172,32 +180,75 @@ def commit_prefixes(cmd):
 
 
 def has_head(top):
+    """Whether the repository has a commit. Only git saying no counts as no: a git that
+    times out or cannot start raises, and the commit is let through."""
     try:
         run_git(top, "rev-parse", "--verify", "--quiet", "HEAD")
-    except GIT_ERRORS:
+    except subprocess.CalledProcessError:
         return False
     return True
 
 
-def moved_lines(top, takes_index, trees, rev="HEAD"):
-    """The lines, indent aside, of every code file the change removes. A moved or renamed
-    file is one path removed and another added, so its lines are in `rev` already however
-    git pairs the two. `trees` are the (folder, specs) whose working-tree deletions count."""
+def removed_texts(top, takes_index, trees, rev="HEAD"):
+    """{name: its text in `rev`} for every code file the change removes. `trees` are the
+    (folder, specs) whose working-tree deletions count."""
     gone = git_names(top, *REMOVED, "--cached") if takes_index else []
     for where, specs in trees:
         gone += git_names(where, *REMOVED, rev, "--", *specs)
     gone = [n for n in dict.fromkeys(gone) if is_code_file(os.path.join(top, n))]
-    texts = index_texts(top, gone, rev=rev)
-    return {line.strip() for text in texts.values() for line in text.split("\n")} - {""}
+    return index_texts(top, gone, rev=rev)
 
 
-def new_findings(found, texts, moved):
-    """`found` without the findings on a line that a removed file already had. `moved` is
-    called only when there is something to drop, since it asks git."""
-    if not found:
+def bare_lines(text):
+    """A file's lines without their indent, so a file moved into a block still matches."""
+    return [line.strip() for line in text.split("\n")]
+
+
+def shared(old, new):
+    """The share of the longer text's lines, blank ones and indent aside, that both have."""
+    a, b = ([line for line in bare_lines(text) if line] for text in (old, new))
+    if not a or not b:
+        return 0.0
+    blocks = difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks()
+    return sum(block.size for block in blocks) / max(len(a), len(b))
+
+
+def moved_from(new, removed):
+    """{new name: the text of the removed file it is a move of}. A removed file stands
+    for one new file at most, the one it matches best."""
+    scored = []
+    for name, text in new.items():
+        for gone, was in removed.items():
+            ratio = shared(was, text)
+            if ratio >= SAME_FILE:
+                scored.append((ratio, name, gone))
+    pairs, used = {}, set()
+    for _, name, gone in sorted(scored, reverse=True):
+        if name not in pairs and gone not in used:
+            pairs[name] = removed[gone]
+            used.add(gone)
+    return pairs
+
+
+def new_findings(found, texts, top, removed, check, rev="HEAD"):
+    """`found` without the findings a moved or renamed file brought along. Git shows a move
+    as one path removed and another added, and it cannot pair the two while the new file is
+    still untracked, so the pairing is done here: a flagged file that `rev` does not have is
+    matched with the removed file it resembles, and checked again on the lines that file
+    did not have. A line that only looks like one in some deleted file stays a finding.
+    `removed()` gives the removed files' texts and is called only when there is something
+    to drop, since it asks git. `check(name, text, added, before)` runs the rules."""
+    names = list(dict.fromkeys(f.path for f in found))
+    old = removed() if names else {}
+    if not old:
         return found
-    old = moved()
-    return [f for f in found if texts[f.path].split("\n")[f.line - 1].strip() not in old]
+    known = index_texts(top, names, rev=rev)
+    pairs = moved_from({n: texts[n] for n in names if n not in known}, old)
+    kept = [f for f in found if f.path not in pairs]
+    for name, was in pairs.items():
+        added = {k + 1 for k in new_lines(bare_lines(was), bare_lines(texts[name]))}
+        kept += check(name, texts[name], added, was)
+    return kept
 
 
 def scope_findings(where, takes_index, tree_specs, adds):
@@ -218,7 +269,9 @@ def scope_findings(where, takes_index, tree_specs, adds):
             continue
         texts[name] = text
         found += findings_for(name, text, None if whole else lines.get(name, set()), strong_only=True)
-    return new_findings(found, texts, lambda: moved_lines(files.top, takes_index, files.trees))
+    return new_findings(found, texts, files.top,
+                        lambda: removed_texts(files.top, takes_index, files.trees),
+                        lambda name, text, added, _: findings_for(name, text, added, strong_only=True))
 
 
 def deny(reason):
@@ -270,7 +323,9 @@ def mode_diff(base):
             texts[name] = text
             added = None if name in new else lines.get(name, set())
             found += findings_for(name, text, added, before.get(name))
-        found = new_findings(found, texts, lambda: moved_lines(top, False, [(top, [":/"])], rev=base))
+        found = new_findings(found, texts, top,
+                             lambda: removed_texts(top, False, [(top, [":/"])], rev=base),
+                             findings_for, rev=base)
     except GIT_ERRORS as exc:
         print(f"slop-guard: git cannot answer here: {exc}", file=sys.stderr)
         return 2
