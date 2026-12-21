@@ -36,6 +36,8 @@ export function aggregate(rows) {
   const inputSide = reported.reduce((s, r) => s + r.tokens.input + r.tokens.cacheRead + r.tokens.cacheWrite, 0);
   const priced = runs.filter((r) => isNum(r.usd) && isNum(r.usdSubagents));
   const usd = priced.reduce((s, r) => s + r.usd, 0);
+  // Merges with a post-merge review (its counts per severity). A Minor finding is not a defect here.
+  const reviewed = all.map((r) => r.row.postmerge).filter(plain);
   return {
     keys: all.length,
     runs: runs.length,
@@ -47,6 +49,9 @@ export function aggregate(rows) {
     meanTaskCompliance: mean(all.map((r) => weight(TASK, r.row.score?.taskCompliance))),
     meanReviewQuality: mean(all.map((r) => weight(REVIEW, r.row.score?.reviewQuality))),
     scored: all.filter((r) => r.row.score).length,
+    postmergeReviewed: reviewed.length,
+    postmergeDefectShare: reviewed.length ? reviewed.filter((c) => c.Critical > 0 || c.Important > 0).length / reviewed.length : null,
+    postmergeDropped: all.filter((r) => r.row.postmergeDropped === true).length,
     cacheWriteShare: inputSide ? reported.reduce((s, r) => s + r.tokens.cacheWrite, 0) / inputSide : null,
     subagentCostShare: usd ? priced.reduce((s, r) => s + r.usdSubagents, 0) / usd : null,
     medianContextPeak: median(runs.map((r) => r.contextPeak)),
@@ -63,11 +68,12 @@ const pct = (x) => `${Math.round(x * 100)}%`;
 const kTokens = (x) => (x >= 1e6 ? `${(x / 1e6).toFixed(1)}M` : x >= 1e3 ? `${Math.round(x / 1e3)}k` : String(x));
 
 export function formatTable(repo, s) {
-  const head = ['Repo', 'Runs', 'Ready rate', 'Median $ per ready PR', 'Median min lock to ready', 'Fix runs per PR', 'Needed a decision', 'Task compliance', 'Review quality', 'Cache-write share', 'Subagent cost share', 'Median context peak'];
+  const head = ['Repo', 'Runs', 'Ready rate', 'Median $ per ready PR', 'Median min lock to ready', 'Fix runs per PR', 'Needed a decision', 'Task compliance', 'Review quality', 'Post-merge defects', 'Cache-write share', 'Subagent cost share', 'Median context peak'];
   const row = [
     repo, `${s.runs}${s.truncated ? '*' : ''}`, na(s.readyRate, pct), na(s.medianUsdPerReady, (x) => `$${x.toFixed(2)}`),
     na(s.medianMinutesLockToReady, (x) => String(Math.round(x))), na(s.fixRunsPerPr, (x) => x.toFixed(2)), na(s.decisionShare, pct),
     na(s.meanTaskCompliance, (x) => `${x.toFixed(2)} (${s.scored})`), na(s.meanReviewQuality, (x) => `${x.toFixed(2)} (${s.scored})`),
+    `${na(s.postmergeDefectShare, (x) => `${pct(x)} (${s.postmergeReviewed})`)}${s.postmergeDropped ? `, ${s.postmergeDropped} dropped` : ''}`,
     na(s.cacheWriteShare, pct), na(s.subagentCostShare, pct), na(s.medianContextPeak, kTokens),
   ];
   return [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, `| ${row.join(' | ')} |`].join('\n');

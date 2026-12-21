@@ -25,19 +25,19 @@ test('defaultVars pins the plugin ref to the current version and points at andre
   assert.equal(v.CI_WORKFLOWS_WITH_REVIEW, '[CI, pipeline-review]');
 });
 
-test('installFiles writes four workflows and a config, never overwriting without --force', () => {
+test('installFiles writes five workflows and a config, never overwriting without --force', () => {
   const root = tempDir();
   const r = installFiles(root, defaultVars(), {});
-  assert.deepEqual(r.written.sort(), ['.claude/pipeline.json', '.github/workflows/pipeline-ready.yml', '.github/workflows/pipeline-review.yml', '.github/workflows/pipeline-score.yml', '.github/workflows/pipeline-ship.yml']);
+  assert.deepEqual(r.written.sort(), ['.claude/pipeline.json', '.github/workflows/pipeline-postmerge.yml', '.github/workflows/pipeline-ready.yml', '.github/workflows/pipeline-review.yml', '.github/workflows/pipeline-score.yml', '.github/workflows/pipeline-ship.yml']);
   assert.ok(validateConfig(JSON.parse(readFileSync(path.join(root, '.claude/pipeline.json'), 'utf8'))));
   for (const f of r.written) assert.doesNotMatch(readFileSync(path.join(root, f), 'utf8'), /\{\{[A-Z_]+\}\}/, `${f} still has a placeholder`);
   writeFiles(root, { '.github/workflows/pipeline-ship.yml': 'custom\n' });
   const again = installFiles(root, defaultVars(), {});
   assert.deepEqual(again.written, []);
-  assert.equal(again.skipped.length, 5);
+  assert.equal(again.skipped.length, 6);
   assert.equal(readFileSync(path.join(root, '.github/workflows/pipeline-ship.yml'), 'utf8'), 'custom\n');
   const forced = installFiles(root, defaultVars(), { force: true });
-  assert.deepEqual(forced.written.sort(), ['.github/workflows/pipeline-ready.yml', '.github/workflows/pipeline-review.yml', '.github/workflows/pipeline-score.yml', '.github/workflows/pipeline-ship.yml']);
+  assert.deepEqual(forced.written.sort(), ['.github/workflows/pipeline-postmerge.yml', '.github/workflows/pipeline-ready.yml', '.github/workflows/pipeline-review.yml', '.github/workflows/pipeline-score.yml', '.github/workflows/pipeline-ship.yml']);
   assert.deepEqual(forced.skipped, ['.claude/pipeline.json']);
   assert.notEqual(readFileSync(path.join(root, '.github/workflows/pipeline-ship.yml'), 'utf8'), 'custom\n');
   writeFiles(root, { '.claude/pipeline.json': '{"mine":true}\n' });
@@ -58,6 +58,11 @@ test('CLI setup renders with overrides', () => {
   assert.match(ready, /clone --quiet --depth 1 --branch issue-pipeline--v9\.9\.9 /);
   assert.match(ready, /workflows: \[CI, Lint, pipeline-review\]/);
   assert.equal(existsSync(path.join(root, '.claude/pipeline.json')), true);
+});
+
+test('the starter config leaves post-merge review off, for the owner to turn on', () => {
+  const starter = JSON.parse(readFileSync(new URL('../templates/pipeline.json', import.meta.url), 'utf8'));
+  assert.equal(validateConfig(starter).postMergeReview, false);
 });
 
 const doc = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');

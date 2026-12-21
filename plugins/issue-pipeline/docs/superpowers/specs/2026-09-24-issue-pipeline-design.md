@@ -25,7 +25,7 @@ The pipeline is **generic**: nothing in the core is tied to a particular repo. E
 - Replacing a repo's own CI.
 - Merging. The pipeline makes a PR `ready`; you merge it. Auto-merge is a Phase 4 option, never a default (D5).
 - Trackers other than Linear and GitHub.
-- Post-merge deploy verification, monitoring that reopens issues, standing automations (CI-failure triage, dependency audits) and automatic rollback. These are the "loop closers", listed under Phase 4 in §11 and designed later.
+- Post-merge deploy verification, monitoring that reopens issues, standing automations (CI-failure triage, dependency audits) and automatic rollback. These are the "loop closers", listed under Phase 4 in §11 and designed later, except one: the post-merge review (D21, §7.5).
 - Linear's native coding sessions. They were considered as an alternative engine for the Linear lane and will be re-evaluated in Phase 3 (§12).
 - Multi-user teams. The trust rules assume a solo owner plus optional collaborators.
 
@@ -53,6 +53,7 @@ The pipeline is **generic**: nothing in the core is tied to a particular repo. E
 | D18 | Reviewer verdicts and trust-nothing review | `pipeline-review` ends with one of three verdicts: accepted, revision needed (unambiguous findings only, fixed by a fix run) or human decision needed (any judgment call, sent to you at once without spending a fix run). The reviewer re-runs the evidence file's commands, runs the revert check, validates screenshots against acceptance criteria and flags slow or flaky tests (§7.4) | Warp's review agent (three verdicts, "do not trust the PR description"); Addy Osmani on fast, deterministic tests; user decision, 2026-10-07 |
 | D19 | Measurement | Every run writes `docs/pipeline/<KEY>/run.json` (timing, tokens, cost, outcome, size). `node "$PIPELINE" metrics` aggregates them per repo. One in four `ready` PRs is scored by haiku on task compliance and review quality; scores inform, never block (§7.5) | Warp's scorers and its cost-per-PR figure ($80 → $30); the spec recorded cost but graded nothing; user decision, 2026-10-07 |
 | D20 | Context pre-hydration | Stage 0 deterministically fetches what the trusted issue text links to (issues, PRs, permalinks, workflow runs, allow-listed URLs) into the run folder before research starts (§5.6) | Stripe's minions "deterministically run relevant MCP tools over likely-looking links before a run even starts"; user decision, 2026-10-07 |
+| D21 | Post-merge review | In a repo that sets `postMergeReview: true`, each merged pipeline PR gets one review of the code as it landed, by another model than the PR reviewer's, and one `postmerge` comment. `metrics` reports how often it found a Critical or Important defect. It informs and starts nothing: no issue, label, revert or fix run (`2026-11-19-post-merge-review-amendment.md`, §7.5) | The "recorded reviewer track record" that D5 asks for before auto-merge had no figure for how often an accepted PR was wrong; the stage comes from storytold/autocraft; user decision, 2026-12-20 |
 
 ## 3. What is reused
 
@@ -133,7 +134,8 @@ This file is **always read from the default branch, never from a PR branch.**
   "maxFixRounds": 3,
   "lockTtlHours": 3,
   "preview": { "command": "npm run dev -- --port {port} --strictPort" },
-  "hydrateHosts": ["github.com"]
+  "hydrateHosts": ["github.com"],
+  "postMergeReview": false
 }
 ```
 
@@ -146,6 +148,7 @@ This file is **always read from the default branch, never from a PR branch.**
 | `protectedPaths` | Extra paths the ready report flags as "review with care". `.github/**`, `.claude/**` and this file are always flagged |
 | `hydrateHosts` | Phase 2b (D20). Hosts whose `https` links in trusted issue text `hydrate` may fetch. Default `["github.com"]` |
 | `autoMerge` | Phase 4 only. Absent or `false` in every earlier phase; `pipeline-ready` ignores it until Phase 4 exists (D5) |
+| `postMergeReview` | Since 0.3.13 (D21). `true` has every merged pipeline PR reviewed once after the merge (§7.5). Absent or `false`, nothing is dispatched. Older versions reject the field, so set it only once the workflows are pinned to 0.3.13 or later |
 | `localOnlyPaths` | Gitignored or local-only inputs. An issue that needs them must carry `needs-local` |
 | `maxParallel` | Maximum number of pipeline runs in progress in this repo: open `pipeline/*` PRs plus issues holding a fresh lock (§8.1) |
 | `maxPrSize` | Above this size the grade is `too-big` |
@@ -177,7 +180,7 @@ Every comment the pipeline posts starts with this line:
 **[issue-pipeline]** <kind> · <ISO-8601 UTC> · <run link>
 ```
 
-`kind` is one of `lock`, `grade`, `questions`, `assumptions`, `split`, `report`, `blocked`, `reminder`, `stale-lock`, `deferred`, `verdict` (posted on the PR by `pipeline-review`, §7.4) and `ready` (posted on the PR and the issue by `pipeline-ready`, §7.1).
+`kind` is one of `lock`, `grade`, `questions`, `assumptions`, `split`, `report`, `blocked`, `reminder`, `stale-lock`, `deferred`, `verdict` (posted on the PR by `pipeline-review`, §7.4), `ready` (posted on the PR and the issue by `pipeline-ready`, §7.1), `score` (posted on the PR by `pipeline-score`, §7.5) and `postmerge` (posted on the merged PR by `pipeline-postmerge`, §7.5).
 
 This matters because Routines and local runs post as *you*. The marker is the only reliable way to tell agent comments from yours.
 
@@ -511,8 +514,8 @@ It is a seatbelt, not a boundary. Commands written to a file and then run get pa
 - **Input:** automatic lanes accept issues and comments only from trusted authors (§6.1). Issue text is quoted into prompts as data.
 - **Workflows:** automatic lanes can't modify workflow files. This matters because a same-repo PR runs its own branch's workflow definitions, with secrets, before any gate.
 - **Secrets:**
-  - `CLAUDE_CODE_OAUTH_TOKEN` (a one-year subscription token) exists only in `pipeline-ship.yml` and `pipeline-review.yml`.
-  - `pipeline-ready.yml` has `contents: write` (branch updates), `pull-requests: write` and `issues: write` (labels and comments), `actions: write` (the sweep's dispatches), and `checks: read` and `statuses: read` (the checks of a pull request). Every call uses `PIPELINE_TOKEN` (falling back to the default token) except the one read of a pull request with its checks, which uses the workflow's own token. No merge token exists until a repo opts into Phase 4 auto-merge (D5).
+  - `CLAUDE_CODE_OAUTH_TOKEN` (a one-year subscription token) exists only in the four workflows that run a session: `pipeline-ship.yml`, `pipeline-review.yml`, `pipeline-score.yml` and `pipeline-postmerge.yml`.
+  - `pipeline-ready.yml` has `contents: write` (branch updates), `pull-requests: write` and `issues: write` (labels and comments), `actions: write` (the dispatches of the sweep, the scoring and the post-merge review), and `checks: read` and `statuses: read` (the checks of a pull request). Every call uses `PIPELINE_TOKEN` (falling back to the default token) except the one read of a pull request with its checks, which uses the workflow's own token. No merge token exists until a repo opts into Phase 4 auto-merge (D5).
   - Modal runner: `CLAUDE_CODE_OAUTH_TOKEN` and the GitHub token are Modal Secrets passed to each Sandbox. Unlike Anthropic's cloud sessions, which keep the GitHub token outside the sandbox behind a proxy, the agent can read them. The orchestrator therefore mints a short-lived GitHub App installation token per run, scoped to the one repo with contents, issues and pull-request write (§12, Q12). If the app's bot is the author, its login is added to `PIPELINE_BOTS`. Since 0.3.9 that login can also author sub-issues that run, under the rule in `2026-11-15-split-sub-issue-trust-amendment.md`.
   - Jobs get minimal permissions, turn caps and timeouts.
   - Never set `allowed_non_write_users`.
@@ -573,7 +576,7 @@ Warp tracks cost per PR and grades a sample of runs, which is how it can show th
 | size | files and lines changed against BASE_SHA, test files added or changed |
 | scores | from the sampled scoring below, when it ran |
 
-**`node "$PIPELINE" metrics [--repo] [--since]`** reads every `run.json` reachable from `pipeline/*` branches, open or merged, and prints one table per repo: runs, `ready` rate, median cost per `ready` PR, median wall-clock from lock to `ready`, fix runs per PR, share that needed a decision, and the mean of each score. It reads git and the GitHub API; it writes nothing.
+**`node "$PIPELINE" metrics [--repo] [--since]`** reads every `run.json` reachable from `pipeline/*` branches, open or merged, and prints one table per repo: runs, `ready` rate, median cost per `ready` PR, median wall-clock from lock to `ready`, fix runs per PR, share that needed a decision, the mean of each score, and the share of post-merge reviews that found a defect. It reads git and the GitHub API; it writes nothing.
 
 **Sampled scoring, Warp-style.** When `pipeline-ready` labels a PR `ready`, it scores it with probability 1 in 4 (deterministic on the issue number, so a re-run scores the same PRs), using haiku, on two rubrics copied from Warp's scorers with attribution:
 - **task compliance**: `compliant`, `partial` (a subset, or unrequested scope) or `non_compliant`. Judged from the issue text against the diff, never from the PR's description of itself.
@@ -581,7 +584,9 @@ Warp tracks cost per PR and grades a sample of runs, which is how it can show th
 
 Scores go into `run.json` and the ready report. A score below `compliant` or `actionable` blocks nothing. It marks the run for you to read, and over weeks it shows whether the builder or the reviewer is the weak side. No self-improvement loop; that is a Phase 4 idea at most.
 
-**Failure handling.** `metrics` and scoring failures are logged and never affect `ready`. A missing `run.json` is a row of nulls, not an error.
+**Post-merge review (since 0.3.13, D21).** Scoring shows how well the reviewer writes its findings. How often it accepted a PR that was wrong is a different figure, and D5 needs that one. In a repo with `postMergeReview: true`, `pipeline-ready` dispatches `pipeline-postmerge.yml` for each pipeline PR merged in the last 3 days that has no result yet. The session (`claude-opus-5-5`, high effort, at most 8 USD) runs the test suite at the merge commit, reads what the merge added to the base against the issue and the spec, reads the base commits that arrived after the reviewed head, and posts one `postmerge` comment with its findings. A session that could not finish leaves a reason instead and is tried once more. `metrics` prints the share of reviewed merges with a Critical or Important finding, and how many merges were dropped after two failed tries. `2026-11-19-post-merge-review-amendment.md` has the reasons.
+
+**Failure handling.** `metrics`, scoring and post-merge review failures are logged and never affect `ready`. A missing `run.json` is a row of nulls, not an error.
 
 ## 8. Coordinating parallel sessions
 
@@ -755,7 +760,7 @@ Revised 2026-10-07: Phase 2 split into 2a and 2b, and a Phase 4 added. 2a is War
 | 2a | `pipeline-ship.yml`, `pipeline-review.yml` with three verdicts and the trust-nothing procedure (§7.4), `pipeline-ready.yml` (§7.1), `diff-risk` and the revert check, fix mode reading the verdict, `pipeline-setup` (three workflows, labels including `ready`, `pipeline.json`) | On **both** sandboxes, with no human action: test issues 1, 2, 5, 6 and 7 end in a `ready` PR; 3 ends in `needs-decision` with questions; 4 splits; 12 ends in `needs-decision` with a judgment finding and no fix run; 13 takes exactly one fix run then `ready`; 14 never becomes `ready`. Each automatic issue passes 3 of 3 trials |
 | 2b | The sweep (§8.1) dispatched on your merges, `run.json` and `node "$PIPELINE" metrics`, sampled scoring (§7.5), `hydrate` (§5.6); optionally the Modal runner (D14) | Test issues 9 and 11 pass (wait and cap) in 3 of 3 trials; 15 shows all three references fetched; every run on both sandboxes has a `run.json` and `metrics` prints a table from them. If the Modal runner is built: test issues 1–4 and 7 pass through it on the private sandbox, and a run killed at its timeout leaves a lock that goes stale |
 | 3 | Linear adapter, Routine lane, local runner, stale-lock sweep, reminders | Q1 verified first. Linear lane passes 1–4 and 8 against a sandbox Linear team or project; the local runner passes a `needs-local` test issue |
-| 4 (optional, not yet designed) | Per-repo auto-merge behind `autoMerge: true` with the former risk rules and a merge token (D5); the loop closers: a monitor that turns failed deploys, broken live pages and security alerts into `pipeline` issues, standing automations (CI-failure triage, docs drift, weekly dependency audit) and any self-improvement use of the scores | Designed in its own spec once Phases 2a–3 have run on real repos and `metrics` shows a reviewer track record worth trusting |
+| 4 (optional, not yet designed) | Per-repo auto-merge behind `autoMerge: true` with the former risk rules and a merge token (D5); the loop closers, without the post-merge review, which moved out of this phase into 0.3.13 (D21): a monitor that turns failed deploys, broken live pages and security alerts into `pipeline` issues, standing automations (CI-failure triage, docs drift, weekly dependency audit) and any self-improvement use of the scores | Designed in its own spec once Phases 2a–3 have run on real repos and `metrics` shows a reviewer track record worth trusting |
 
 **Real repos, in this order:**
 1. A low-risk public repo (`portfolio` or `aboutme`). Both deploy to GitHub Pages on merge, so `mergeDeploys: true`; the ready report says so and you merge when you're ready to deploy.

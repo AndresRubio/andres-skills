@@ -4,7 +4,7 @@ import { PIPELINE_BOTS } from './lock.mjs';
 export const VERDICTS = Object.freeze(['accepted', 'revision-needed', 'human-decision-needed']);
 export const SEVERITIES = Object.freeze(['Critical', 'Important', 'Minor']);
 export const FINDING_KINDS = Object.freeze(['unambiguous', 'judgment']);
-const SHA_RE = /^[0-9a-f]{40}$/;
+export const SHA_RE = /^[0-9a-f]{40}$/;
 const TAG_OPEN = '<!-- issue-pipeline-verdict ';
 
 // The payload: from the first tag followed by `{` to the `}` that closes the body with ` -->` and
@@ -46,7 +46,7 @@ export function computeVerdict(findings) {
   return 'accepted';
 }
 
-function findingSection(f, i) {
+export function findingSection(f, i) {
   const lines = [
     `### ${i + 1}. [${f.severity} · ${f.kind}] ${f.file}:${f.line}`,
     f.problem,

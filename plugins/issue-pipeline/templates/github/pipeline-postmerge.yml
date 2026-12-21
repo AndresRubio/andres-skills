@@ -1,0 +1,106 @@
+# issue-pipeline: post-merge review (spec §7.5, D21). pipeline-ready dispatches it for each merged pipeline
+# PR when pipeline.json sets postMergeReview. It posts one comment on the merged PR. It informs and blocks nothing.
+name: pipeline-postmerge
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Merged pull request number to review
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: read
+  id-token: write
+
+concurrency:
+  group: pipeline-postmerge-${{ inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  pipeline-postmerge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check the input
+        env:
+          PR: ${{ inputs.pr }}
+        run: case "$PR" in ''|*[!0-9]*) exit 1;; esac
+      # A retry finds the first try's comment on the PR, so the last step tells this attempt's apart by time.
+      - name: Note when this attempt started
+        run: echo "ATTEMPT_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      # Cloned outside the workspace: inside it, the repo's own test runner would collect the plugin's tests.
+      - name: Fetch the pinned plugin
+        run: git -c advice.detachedHead=false clone --quiet --depth 1 --branch {{PLUGIN_REF}} {{PLUGIN_REPO}} "$RUNNER_TEMP/issue-pipeline-plugin"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # No AI. A second dispatch for a merge that is already settled ends here and costs no tokens.
+      - id: merge
+        name: Check that this merge still needs its review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: |
+          out=$(node "$RUNNER_TEMP/issue-pipeline-plugin/{{PLUGIN_SUBDIR}}skills/ship/scripts/pipeline.mjs" postmerge-status --repo ${{ github.repository }} --pr "$PR")
+          echo "$out"
+          echo "review=$(echo "$out" | node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).review))')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.merge.outputs.review == 'true'
+        with:
+          fetch-depth: 0
+      - name: Install the repo's dependencies for the test run
+        if: steps.merge.outputs.review == 'true'
+        run: if [ -f package-lock.json ]; then npm ci; fi
+      - name: Review the merge
+        if: steps.merge.outputs.review == 'true'
+        # Shorter than the job's limit. A job that reaches its own limit counts as cancelled, and the
+        # last step, which leaves a comment for a session that did not, is skipped then.
+        timeout-minutes: 45
+        # A commit, since the tag v1 moves with every release of the action. To take a newer
+        # release, change this line in the four pipeline workflows after a run on a sandbox.
+        uses: anthropics/claude-code-action@4d75e5f390ee76b2e09c1980ecc99ff3a2e088c8 # v1.0.275
+        env:
+          ISSUE_PIPELINE_LANE: github
+          ISSUE_PIPELINE_GUARD: '1'
+          CI: 'true'
+          ISSUE_PIPELINE_HOME: ${{ runner.temp }}/issue-pipeline
+          # claude-code-action ends the run at the session's first result message, and a session that
+          # leaves a subagent or a command in the background ends its turn to wait for it. With this
+          # on, the Bash and subagent tools lose run_in_background. The tools that schedule or watch
+          # are taken away in the disallowed list of claude_args.
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # pipeline-ready dispatches this workflow with PIPELINE_TOKEN or, when that secret is unset,
+          # the default github.token, which runs as github-actions[bot]. The action refuses a bot it is not told about.
+          allowed_bots: "github-actions[bot]"
+          prompt: "/issue-pipeline:postmerge ${{ inputs.pr }}"
+          # Another model than pipeline-review's, since a second pass by the same one tends to agree with
+          # the first. The effort is named because this model's default is medium.
+          claude_args: |
+            --plugin-dir ${{ runner.temp }}/issue-pipeline-plugin/{{PLUGIN_SUBDIR}}
+            --model claude-opus-5-5
+            --effort high
+            --max-budget-usd 8
+            --allowedTools "Bash,Read,Write,Glob,Grep"
+            --disallowedTools "Bash(gh pr merge:*),Bash(gh pr review:*),Bash(gh pr edit:*),Bash(git push:*),Bash(gh issue create:*),Bash(gh issue edit:*),ScheduleWakeup,CronCreate,Monitor,Workflow,RemoteTrigger"
+      # The session's own log, for a week, and only where collaborators alone can read it (see pipeline-ship).
+      - name: Keep the session log
+        if: ${{ always() && github.event.repository.private && steps.merge.outputs.review == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-log-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/claude-execution-output.json
+          retention-days: 7
+          if-no-files-found: ignore
+      # A session that crashed, timed out or ran out of budget leaves no comment. This one counts as its
+      # try, so that the merge is retried once and no more.
+      - name: Leave a comment when the session left none
+        if: ${{ !cancelled() && steps.merge.outputs.review == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: node "$RUNNER_TEMP/issue-pipeline-plugin/{{PLUGIN_SUBDIR}}skills/ship/scripts/pipeline.mjs" postmerge-status --repo ${{ github.repository }} --pr "$PR" --post-missing --since "$ATTEMPT_STARTED"

@@ -59,3 +59,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PIPELINE_TOKEN || github.token }}
         run: node "$RUNNER_TEMP/issue-pipeline-plugin/{{PLUGIN_SUBDIR}}skills/ship/scripts/pipeline.mjs" sweep --repo-root . --repo ${{ github.repository }}
+      # Post-merge review (spec §7.5): dispatches pipeline-postmerge for each merged pipeline PR of the last 3 days that
+      # has no result yet. It does nothing unless pipeline.json sets postMergeReview, and a failed dispatch fails nothing.
+      - name: Dispatch post-merge reviews
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'pipeline/'))) }}
+        env:
+          GH_TOKEN: ${{ secrets.PIPELINE_TOKEN || github.token }}
+        run: node "$RUNNER_TEMP/issue-pipeline-plugin/{{PLUGIN_SUBDIR}}skills/ship/scripts/pipeline.mjs" postmerge-dispatch --repo-root . --repo ${{ github.repository }}

@@ -601,7 +601,30 @@ What it found:
 - Adding `maxFixRounds` to `pipeline.json` broke one `pipeline-ready` run on pull request 35 (50550190084): "invalid pipeline.json: unknown field". It ran from a merge commit GitHub had not rebuilt, so it used the 0.3.11 workflow with the new config. The round cap amendment warns that older plugins reject the field. It changed nothing, and later runs passed.
 - The cap's `blocked` comment puts an em dash between each finding's place and its text. That text comes from the plugin's code.
 
-Next, at the owner's word: tag `issue-pipeline--v0.3.12` on `main`, then pin the private sandbox to it and take `maxFixRounds` back out of its `pipeline.json`.
+At the owner's word on 2026-12-21, `d003628` was tagged `issue-pipeline--v0.3.12` and the private sandbox was pinned to that tag.
+
+## Version 0.3.13
+
+Built on the branch `claude/nifty-leavitt-6936d3` on 2026-12-21, following `2026-11-19-post-merge-review-amendment.md` and the plan `2026-12-21-post-merge-review.md`, and waiting for the owner's review in a pull request against `main`. Neither sandbox was changed.
+
+A repository that sets `postMergeReview: true` in `pipeline.json` gets one more review of each pipeline pull request after the merge. `pipeline-ready` runs `postmerge-dispatch` after the sweep and starts the new `pipeline-postmerge` workflow for each pull request merged in the last 3 days that has no result. The `postmerge` skill reviews the code as it landed and posts one comment. `postmerge-status` runs before the session, to end a duplicate at no cost, and after it, to leave a comment for a session that crashed. `metrics` has a new column, "Post-merge defects".
+
+The suite has 831 tests and `npm run check` passes. Four things were also checked against GitHub without writing anything there:
+
+- The dispatch rule, as a dry run at a date in November, picked the 10 pull requests of the public sandbox and the 2 of the private one that it should, and none at today's date.
+- `landed-range` gave the same count of added and deleted lines as GitHub for the 11 merged pull requests of the public sandbox it was run on, merge commits and squashes alike. Three of them had base commits that arrived late.
+- GitHub's rebase kept the author, the author date and the message of the last commit in three merges of systemd/systemd, which is what `landed-range` relies on for a rebase. A fourth merge there landed with its commits unchanged, so that case is handled apart, with the base commit GitHub recorded.
+- `metrics` ran on both sandboxes and prints `n/a` in the new column, since no `postmerge` comment exists yet.
+
+Not yet run in Actions: the workflow, the session, and the comment left for a crashed session.
+
+The trial, at the owner's word after the merge, on the private sandbox first:
+
+1. Regenerate its five workflows with the setup command, `--plugin-ref main --force`, and merge that. Only then add `"postMergeReview": true` in a second pull request. 0.3.12 rejects the field, and a `pipeline-ready` run that still uses an old merge commit of an open pull request fails until GitHub rebuilds it, as `maxFixRounds` showed.
+2. Merge a `ready` pull request, or let the pass pick up one merged in the last 3 days. The next `pipeline-ready` pass has to lead to exactly one `postmerge` comment, and the pass after it has to dispatch nothing for that pull request.
+3. Read the cost and the length of the session from its artifact `session-log-attempt-1`. They decide whether the 8 dollar budget and the 45 minute limit stay.
+4. Take the field out, merge another pipeline pull request, and see that it gets no comment. Then run `metrics --table`.
+5. Repeat on the public sandbox, which is still on 0.3.8, and tag `issue-pipeline--v0.3.13`.
 
 ## Conventions this work followed
 
