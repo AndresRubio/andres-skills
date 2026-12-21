@@ -1,0 +1,30 @@
+{
+  "description": "slop-guard checks. Python command hooks with no TypeScript module; docs/mods.md says why.",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/slop_guard.py\" post",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/slop_guard.py\" commit",
+            "if": "Bash(git *)",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
