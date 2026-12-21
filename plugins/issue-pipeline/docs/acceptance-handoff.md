@@ -605,7 +605,7 @@ At the owner's word on 2026-12-21, `d003628` was tagged `issue-pipeline--v0.3.12
 
 ## Version 0.3.13
 
-Built on the branch `claude/nifty-leavitt-6936d3` on 2026-12-21, following `2026-11-19-post-merge-review-amendment.md` and the plan `2026-12-21-post-merge-review.md`, and waiting for the owner's review in a pull request against `main`. Neither sandbox was changed.
+Built on the branch `claude/nifty-leavitt-6936d3` on 2026-12-21, following `2026-11-19-post-merge-review-amendment.md` and the plan `2026-12-21-post-merge-review.md`, in pull request 34.
 
 A repository that sets `postMergeReview: true` in `pipeline.json` gets one more review of each pipeline pull request after the merge. `pipeline-ready` runs `postmerge-dispatch` after the sweep and starts the new `pipeline-postmerge` workflow for each pull request merged in the last 3 days that has no result. The `postmerge` skill reviews the code as it landed and posts one comment. `postmerge-status` runs before the session, to end a duplicate at no cost, and after it, to leave a comment for a session that crashed. `metrics` has a new column, "Post-merge defects".
 
@@ -618,16 +618,36 @@ The suite has 835 tests and `npm run check` passes. Four things were also checke
 
 An independent review of the finished change found one fault to fix, in `landed-range`: when a branch's last commit was the update from its base and the owner pushed that branch to `main` as it was, the range held the base's commits and none of the pull request's. It is fixed, along with a rebase walk that stopped early when several commits shared their author, second and message. Both have tests that failed first, and the comparison with GitHub was repeated after the fix.
 
-Not yet run in Actions: the workflow, the session, and the comment left for a crashed session.
+It was merged as `7d35ac6` (pull request 34) and tagged `issue-pipeline--v0.3.13` after the trial below.
 
-The trial, at the owner's word after the merge, on the private sandbox first:
+## The 0.3.13 trial on both sandboxes, 2026-12-21
 
-1. Regenerate its five workflows with the setup command, `--plugin-ref main --force`, and merge that. Only then add `"postMergeReview": true` in a second pull request. 0.3.12 rejects the field, and a `pipeline-ready` run that still uses an old merge commit of an open pull request fails until GitHub rebuilds it, as `maxFixRounds` showed.
-2. Merge a `ready` pull request, or let the pass pick up one merged in the last 3 days. The next `pipeline-ready` pass has to lead to exactly one `postmerge` comment, and the pass after it has to dispatch nothing for that pull request.
-3. Read the cost and the length of the session from its artifact `session-log-attempt-1`. They decide whether the 8 dollar budget and the 45 minute limit stay.
-4. Force a session that ends without a comment, since the limit of two sessions per merge rests on the last step being able to post one. On a branch of the sandbox set the session step's `timeout-minutes` to 1, and start the workflow from that branch with `gh workflow run pipeline-postmerge.yml --ref <branch> -f pr=<n>` for a merged pull request that has no result. It has to leave one comment with a reason. A second start has to leave the second, and a third has to end at the check before the session.
-5. Take the field out, merge another pipeline pull request, and see that it gets no comment. Then run `metrics --table`.
-6. Repeat on the public sandbox, which is still on 0.3.8, and tag `issue-pipeline--v0.3.13`.
+At the owner's word in the session, the private sandbox moved to the five new workflows on `main` (pull request 43) and the trial ran there first.
+
+| What was checked | Run | Result |
+|---|---|---|
+| A pass with the field unset, with pull request 41 merged minutes before | private 50907733948 | `"disabled":true`, no comment |
+| Claude's action refuses to start the session | private 50907775944 | the last step left the comment and failed the job |
+| A real timeout, with the limit set to one minute | private 50908107854 | the last step left the second comment |
+| A third start for the same merge | private 50908504337 | ended before the session: "dropped after 2 failed tries" |
+| The first pass with the field on | private 50908628225 | dispatched pull request 41 and nothing else |
+| That review | private 50908742598 | one comment, no findings, 0.39 dollars, 61 seconds |
+| A pass during the review | private 50908791181, 50908934493 | a second run started, waited, and ended with "already reviewed after the merge" |
+| A pass after it | private 50909140788 | nothing dispatched, 41 settled |
+| Public pull request 29, started by hand, with 10 base commits that arrived late | public 50909670141 | one comment, one Important and two Minor findings, 0.48 dollars, 100 seconds |
+
+`metrics --table` then printed `0% (1), 1 dropped` for the private sandbox and `100% (1)` for the public one. The dropped merge is private pull request 32, the one used for the failed starts, so that figure stays there as a leftover of the trial.
+
+What it found:
+
+- A changed `pipeline-postmerge.yml` cannot be tried from a branch. `claude-code-action` skips the session, and reports success, when the workflow file differs from the one on the default branch. The one-minute limit went to the sandbox's `main` for a few minutes (pull request 44) and came out with the pull request that set the field (45).
+- A session that times out leaves no log. The action writes `claude-execution-output.json` when the session ends by itself, so the artifact step finds nothing, and what the timed-out session cost is not known.
+- The public run ended red on its first attempt although its comment was posted. GitHub answered the last step's read of the comments with a 503. The rerun ended green without a session. If that happens to a run whose session left no comment, that try goes uncounted and the merge can get one session more.
+- The review of public pull request 29 reports that it was merged one minute after a `human-decision-needed` verdict, with the open question about the empty state never answered. That one is for the owner.
+
+Two sessions at 0.39 and 0.48 dollars are too few to lower the 8 dollar budget or the 45 minute limit, so both stay.
+
+Where it stands: both sandboxes pin `issue-pipeline--v0.3.13` with `postMergeReview` on (private pull request 46, public pull request 38, which moved it from 0.3.8). Private pull request 35 was turned into a draft for the trial. It conflicts with `main` in `src/list.test.ts` since 41 was merged, and marking it ready again starts a paid fix run.
 
 ## Conventions this work followed
 
