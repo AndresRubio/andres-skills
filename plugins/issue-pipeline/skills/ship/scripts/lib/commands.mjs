@@ -559,7 +559,8 @@ export const COMMANDS = {
     const v = parse(argv, { 'event-file': { type: 'string' }, 'event-name': { type: 'string' }, repo: { type: 'string' } });
     required(v, 'event-file', 'event-name', 'repo');
     const payload = readJson(v['event-file']);
-    const openPrs = v['event-name'] === 'issue_comment'
+    const namesPr = v['event-name'] === 'workflow_dispatch' && Boolean(payload.inputs?.pr);
+    const openPrs = v['event-name'] === 'issue_comment' || namesPr
       ? ghJson(['pr', 'list', '--repo', v.repo, '--state', 'open', '--limit', '500', '--json', 'number,headRefName,isCrossRepository,labels'])
       : [];
     return laneTarget({ name: v['event-name'], payload }, { openPrs, parent: splitParentOf(v.repo, v['event-name'], payload) });

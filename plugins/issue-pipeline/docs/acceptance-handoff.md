@@ -647,7 +647,25 @@ What it found:
 
 Two sessions at 0.39 and 0.48 dollars are too few to lower the 8 dollar budget or the 45 minute limit, so both stay.
 
-Where it stands: both sandboxes pin `issue-pipeline--v0.3.13` with `postMergeReview` on (private pull request 46, public pull request 38, which moved it from 0.3.8). Private pull request 35 was turned into a draft for the trial. It conflicts with `main` in `src/list.test.ts` since 41 was merged, and marking it ready again starts a paid fix run.
+Where it stands: both sandboxes pin `issue-pipeline--v0.3.13` with `postMergeReview` on (private pull request 46, public pull request 38, which moved it from 0.3.8). Private pull request 35 was turned into a draft for the trial, because it conflicts with `main` in `src/list.test.ts` since 41 was merged.
+
+## Version 0.3.14
+
+Built on the branch `fix/conflict-fix-run` on 2026-12-22, after pull request 35 of the private sandbox was marked ready again on 2026-12-21. `pipeline-ready` run 50911842360 decided `fix` for the conflict and added `pipeline-fix`, and no `pipeline-ship` run started. GitHub's documentation says why: "Workflows will not run on `pull_request` activity if the pull request has a merge conflict." An earlier conflict had been merged by hand, so nobody had seen it.
+
+The owner's reply route still worked. With `needs-decision` on issue 15 and a reply there, run 50912110740 merged `main`, kept the tests of both sides and pushed (1.13 dollars). The review accepted the new head (run 50912848476, 1.52 dollars) and the pull request became `ready` at `1ca6ea8`. So fix mode's conflict step works in Actions.
+
+What changed:
+
+- `pipeline-ready` starts every fix run by dispatching `pipeline-ship` with the pull request's number, and adds the label after the dispatch. If the dispatch fails there is no label, and the next pass tries again.
+- `pipeline-ship` lost its `pull_request` trigger. The router looks the number up among the repository's open pull requests and lets through only a `pipeline/*` branch of the repository itself. Adding the label by hand no longer starts a run; `gh workflow run pipeline-ship.yml -f pr=<n>` does.
+- A pull request that conflicts and has a required check missing goes to a fix run. It used to wait for a check that GitHub never starts.
+- `restrict_untrusted_prs: "false"` is gone from `pipeline-ship`. It mattered only for pull request events.
+- Fix runs no longer need `PIPELINE_TOKEN`. Branch updates still do.
+
+A pull request that got the label from an older version and no run stays stuck after the upgrade. Take the label off and the next pass starts the run.
+
+Not yet run in Actions: a fix run started by the dispatch. The trial, at the owner's word after the merge, on the private sandbox: regenerate the workflows, make one pipeline pull request conflict with `main`, and see the next `pipeline-ready` pass start one fix run, the fix run push a merge, and the pull request become `ready`. Then the same for a `revision-needed` verdict, which used to start through the label.
 
 ## Conventions this work followed
 

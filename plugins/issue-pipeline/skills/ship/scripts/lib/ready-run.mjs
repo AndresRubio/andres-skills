@@ -26,6 +26,9 @@ export function realDeps(repo, { checksToken } = {}) {
     addLabel: (kind, n, label) => ghText([kind, 'edit', String(n), '--repo', repo, '--add-label', label]),
     removeLabel: (kind, n, label) => ghText([kind, 'edit', String(n), '--repo', repo, '--remove-label', label]),
     updateBranch: (n) => ghText(['api', '-X', 'PUT', `repos/${repo}/pulls/${n}/update-branch`]),
+    // Not left to the pipeline-fix label. GitHub starts no pull_request workflow while the branch
+    // conflicts with its base, and otherwise takes the workflow file from a merge commit that can be old.
+    dispatchFix: (n) => ghText(['workflow', 'run', 'pipeline-ship.yml', '--repo', repo, '-f', `pr=${n}`]),
     dispatchScore: (n) => ghText(['workflow', 'run', 'pipeline-score.yml', '--repo', repo, '-f', `pr=${n}`]),
     // run.json at the head SHA. Missing or unreadable is null: the report then has no run line (spec §9).
     runJson: (r, sha, key) => fetchRunJson(r, sha, key),
@@ -102,7 +105,12 @@ export async function runReady({ repo, config, now = new Date(), dryRun = false,
       }
       if (decision.removeReady) act('remove label ready', () => deps.removeLabel('pr', pr.number, 'ready'));
       if (decision.action === 'fix') {
-        if (!pr.labels.includes('pipeline-fix')) act('add label pipeline-fix', () => deps.addLabel('pr', pr.number, 'pipeline-fix'));
+        // The label says that a fix was asked for, and the fix run takes it off once it has started. It
+        // goes on after the dispatch, so that a dispatch that failed is made again on the next pass.
+        if (!pr.labels.includes('pipeline-fix')) {
+          if (!pr.labels.includes('needs-local')) act('dispatch fix run', () => deps.dispatchFix(pr.number));
+          act('add label pipeline-fix', () => deps.addLabel('pr', pr.number, 'pipeline-fix'));
+        }
       } else if (decision.action === 'update') {
         act('update branch', () => deps.updateBranch(pr.number));
       } else if (decision.action === 'needs-decision') {

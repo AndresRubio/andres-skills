@@ -79,10 +79,13 @@ export function decideReady({ pr, config, verdict, revisionRounds = 0 }) {
   // means GitHub has yet to say.
   if (pr.mergeable === 'MERGEABLE' && pr.mergeStateStatus === 'BEHIND') return { action: 'update', reason: 'behind base', ...stale };
   const notDone = [...config.ciChecks, REVIEW_CHECK].filter((name) => checkState(pr.statusCheckRollup, name) !== 'success');
+  // GitHub starts no pull_request workflow while the branch conflicts, so a missing check never comes.
+  // One that already runs is waited for: its result goes to the same fix run.
+  const missing = notDone.every((name) => checkState(pr.statusCheckRollup, name) === 'missing');
+  if (pr.mergeable === 'CONFLICTING' && missing) return { action: 'fix', reason: 'conflict', ...stale };
   if (notDone.length) return { action: 'wait', reason: `not success yet: ${notDone.join(', ')}`, ...stale };
   // GitHub computes mergeability lazily; UNKNOWN (common right after the base moves) is not "clean".
   if (pr.mergeable === 'UNKNOWN' || pr.mergeStateStatus === 'UNKNOWN') return { action: 'wait', reason: 'merge state not computed yet', ...stale };
-  if (pr.mergeable === 'CONFLICTING') return { action: 'fix', reason: 'conflict', ...stale };
   if (hasReady) return { action: 'already-ready' };
   return { action: 'ready' };
 }

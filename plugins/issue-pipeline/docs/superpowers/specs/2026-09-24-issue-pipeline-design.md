@@ -168,7 +168,7 @@ The same labels exist in both trackers.
 | `needs-decision` | Pipeline | Stopped, waiting for you (questions or a blocker are in the comments) |
 | `pipeline-working` | Pipeline | Lock, held by one run |
 | `ready` | `pipeline-ready` (PRs only) | Green CI, accepted review verdict, branch up to date, no conflict. Yours to merge. Removed again if the base moves (§7.1) |
-| `pipeline-fix` | `pipeline-ready` (PRs only) | Asks for a fix run: conflict, red CI, or a "revision needed" verdict |
+| `pipeline-fix` | `pipeline-ready` (PRs only) | A fix run was asked for: conflict, red CI, or a "revision needed" verdict. It marks the request and starts nothing itself (§7.1) |
 
 `ship-it` was retired on 2026-10-07 together with the merge gate (D5, D17). A repo that still carries the label can keep it; nothing reads it.
 
@@ -326,7 +326,7 @@ Rules:
 | Lane | Phase | Started by | Picks up | Runs as |
 |---|---|---|---|---|
 | Manual | 1 | You type `/ship …` | Whatever you pass | You, in a worktree outside the repo |
-| GitHub | 2a | `issues: labeled` (`pipeline`, `pipeline-go`); `issue_comment` on `needs-decision` issues; `pull_request: labeled pipeline-fix` (fix mode, skipped for PRs labelled `needs-local`). **2b:** a sweep every 30 minutes and after each merge you make (`pull_request: closed` with `merged`), for waiting and deferred issues (§8.1) | One issue per run; one run per issue at a time | `claude[bot]` (Claude GitHub App) on `CLAUDE_CODE_OAUTH_TOKEN` |
+| GitHub | 2a | `issues: labeled` (`pipeline`, `pipeline-go`); `issue_comment` on `needs-decision` issues; `workflow_dispatch` with a pull request number from `pipeline-ready` (fix mode, skipped for PRs labelled `needs-local`). **2b:** a sweep every 30 minutes and after each merge you make (`pull_request: closed` with `merged`), for waiting and deferred issues (§8.1) | One issue per run; one run per issue at a time | `claude[bot]` (Claude GitHub App) on `CLAUDE_CODE_OAUTH_TOKEN` |
 | GitHub via Modal (optional) | 2 | A GitHub webhook to a Modal web endpoint, plus a scheduled sweep as a backstop | Same as the GitHub lane: one issue per sandbox | The token the orchestrator mints (§6.2) |
 | Linear | 3 | Routine hourly during weekday working hours (exact cron set in Phase 3) | The oldest eligible issue, one per run | You (Routines act as your account) |
 | Local | 3 | Desktop scheduled task every 15 min, one per repo (Mac awake, app open) | `pipeline` + `needs-local` issues from the repo's tracker, and PRs labelled both `needs-local` and `pipeline-fix`; one per run | You, sandboxed |
@@ -452,18 +452,22 @@ for each open non-draft PR with head pipeline/* from this repo, oldest first:
         else if more than maxFixRounds heads of this PR have a "revision needed" verdict:
             label needs-decision on the issue once per head SHA; copy the Critical and Important findings there; continue
         else:
-            label pipeline-fix once per head SHA; continue
+            start a fix run once per head SHA; continue
     if any of ciChecks concluded failure on head SHA:
-        label pipeline-fix once per head SHA; continue
+        start a fix run once per head SHA; continue
     if head is behind base and GitHub calls it mergeable:
         remove label ready if present; update branch; continue    # checks re-run, workflow fires again
+    if not mergeable (conflict) and no required check is still pending:   # a missing one never comes, see below
+        remove label ready if present; start a fix run; continue
     if any required conclusion != success on head SHA: continue   # pending or skipped counts as not success
-    if not mergeable (conflict):
-        remove label ready if present; label pipeline-fix; continue
     if PR has label ready: continue                                 # already reported for this head SHA
     label ready; post `ready` report on the PR and on the issue; stop   # one per invocation
 on pull_request closed with merged == true (Phase 2b): dispatch the sweep (§8.1)
+
+start a fix run = dispatch pipeline-ship with the PR number, then label pipeline-fix   # needs-local: only the label
 ```
+
+Revised 2026-12-22 (version 0.3.14): how a fix run starts. The `pipeline-fix` label used to start it through a `pull_request: labeled` trigger. GitHub starts no `pull_request` workflow while the branch conflicts with its base, so a conflict got the label and never a run (pull request 35 of the private sandbox, 2026-12-21), and a pull request opened with a conflict waited for a review that never came. The same trigger also took the workflow file from an old merge commit after a change to `pipeline-ship.yml`. A dispatch depends on none of that. The label stays as the mark that a fix was asked for, and `pipeline-ship` no longer runs on any pull request event, so `restrict_untrusted_prs` is back at its default there.
 
 Revised 2026-12-18 (version 0.3.12): the round cap. Until then every "revision needed" verdict got the `pipeline-fix` label, and the only bound was a count the fix session made after it had started. The gate now counts the rounds from the verdict comments it already reads, so the loop between the reviewer and the fix run ends before another run is paid for. Red CI and conflicts are not rounds; fix mode's count bounds them (`2026-12-18-review-round-cap-amendment.md`).
 

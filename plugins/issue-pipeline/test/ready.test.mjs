@@ -196,6 +196,12 @@ test('a branch behind its base takes it in before its checks are waited for', ()
   const conflicting = pr({ mergeable: 'CONFLICTING', mergeStateStatus: 'BEHIND' });
   assert.equal(decideReady({ pr: { ...conflicting, statusCheckRollup: reviewing }, config, verdict: null }).action, 'wait');
   assert.deepEqual(decideReady({ pr: conflicting, config, verdict: accepted }), { action: 'fix', reason: 'conflict' });
+  // GitHub starts no pull_request workflow while the branch conflicts, so a check that is missing then
+  // never comes: a PR opened with a conflict would wait for its review for ever.
+  const neverReviewed = [run('test', 'SUCCESS')];
+  assert.deepEqual(decideReady({ pr: { ...conflicting, statusCheckRollup: neverReviewed }, config, verdict: null }), { action: 'fix', reason: 'conflict' });
+  assert.deepEqual(decideReady({ pr: { ...conflicting, statusCheckRollup: [], labels: ['ready'] }, config, verdict: null }), { action: 'fix', reason: 'conflict', removeReady: true });
+  assert.equal(decideReady({ pr: { ...conflicting, statusCheckRollup: [run('test', null, 'IN_PROGRESS')] }, config, verdict: null }).action, 'wait');
   // And a merge state GitHub has not computed yet is still not acted on.
   assert.equal(decideReady({ pr: pr({ mergeable: 'UNKNOWN', mergeStateStatus: 'BEHIND', statusCheckRollup: reviewing }), config, verdict: null }).action, 'wait');
 });

@@ -30,7 +30,7 @@ A run ends at an open PR. With the Phase 2a workflows installed (`/issue-pipelin
 
 `/issue-pipeline:setup` installs five GitHub Actions workflows from `templates/github/` into the target repo:
 
-- `pipeline-ship`: the GitHub lane. It routes labeled issues, comments and PR labels to a ship or fix run.
+- `pipeline-ship`: the GitHub lane. It routes labeled issues, comments and dispatches to a ship or fix run.
 - `pipeline-review`: reviews each `pipeline/*` PR and posts a verdict for its head commit.
 - `pipeline-ready`: deterministic, no AI. It keeps the branch current, requests a fix when needed, and labels the PR `ready` once CI is green, the verdict is accepted and the branch is current. It never merges.
 - `pipeline-score`: dispatched by `pipeline-ready` for about 1 in 4 `ready` PRs: scores task compliance and review quality and posts a `score` comment.
@@ -45,7 +45,7 @@ The ship job also loads `superpowers` and `mattpocock-skills`, because the stage
 3. Run `npm run check` and release a new plugin version.
 4. In each target repo, run setup again with `--plugin-ref <new tag> --force` on a branch, then merge it.
 
-Before they can run, install the Claude GitHub App on the repository (`/install-github-app` in Claude Code, or https://github.com/apps/claude); the workflows run as `claude[bot]` through it. They need two repository secrets: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and `PIPELINE_TOKEN`, a fine-grained personal access token for the repo owner, scoped to the repo, with `contents`, `issues`, `pull-requests` and `actions` write (`actions` lets the sweep, the scoring and the post-merge review start runs with `workflow_dispatch`). `PIPELINE_TOKEN` is required for the fix lane and branch updates: events made with the default `GITHUB_TOKEN` start no workflows, so without it a `pipeline-fix` label or a branch update never triggers `pipeline-ship`, CI or `pipeline-review`. A fine-grained token has no Checks permission, so on a private repository it cannot read a pull request's checks. Neither can the token claude-code-action gives the session. So `pipeline-ready` and fix runs make that one read with the workflow's own token, which both workflows give `checks: read` and `statuses: read`, and the owner adds nothing for it. `gh` also reads the workflow run behind each check, which needs actions read: `pipeline-ready` has actions write for the sweep, and `pipeline-ship` asks for `actions: read`.
+Before they can run, install the Claude GitHub App on the repository (`/install-github-app` in Claude Code, or https://github.com/apps/claude); the workflows run as `claude[bot]` through it. They need two repository secrets: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and `PIPELINE_TOKEN`, a fine-grained personal access token for the repo owner, scoped to the repo, with `contents`, `issues`, `pull-requests` and `actions` write (`actions` lets the sweep, the fix runs, the scoring and the post-merge review start with `workflow_dispatch`). `PIPELINE_TOKEN` is required for branch updates: a push made with the default `GITHUB_TOKEN` starts no workflows, so without it an updated branch never gets CI or `pipeline-review`. A fine-grained token has no Checks permission, so on a private repository it cannot read a pull request's checks. Neither can the token claude-code-action gives the session. So `pipeline-ready` and fix runs make that one read with the workflow's own token, which both workflows give `checks: read` and `statuses: read`, and the owner adds nothing for it. `gh` also reads the workflow run behind each check, which needs actions read: `pipeline-ready` has actions write for the sweep, and `pipeline-ship` asks for `actions: read`.
 
 ## Review
 
@@ -54,6 +54,8 @@ Before they can run, install the Claude GitHub App on the repository (`/install-
 - `accepted`: nothing blocks the merge.
 - `revision-needed`: findings with file, line, problem and correction; a fix run works through them.
 - `human-decision-needed`: judgment findings that need the owner's reply before a fix run can act.
+
+`pipeline-ready` starts a fix run for a `revision-needed` verdict, red CI or a conflict with the base. It dispatches `pipeline-ship` with the PR's number and labels the PR `pipeline-fix`, which marks that a fix was asked for; adding the label by hand starts nothing. To start one yourself, run `gh workflow run pipeline-ship.yml -f pr=<n>`, or take the label off a PR that is stuck with it and wait for the next pass.
 
 `maxFixRounds` in `.claude/pipeline.json` bounds the loop between the reviewer and the fix run (default 3). Once the review has asked for a revision on more heads of a PR than that, `pipeline-ready` starts no fix run. It copies the Critical and Important findings to the issue and adds `needs-decision`, and the owner's reply there starts the next fix run. Fix mode keeps a second count with the same number, of fix runs of every kind (red CI and conflicts included), and whichever is reached first sends the PR to the owner. The reviewer reads its earlier verdicts on the same PR as data, so a finding that is still open comes back in the same words, and a defect that repeats is written as one finding that lists every place.
 
