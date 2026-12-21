@@ -8,28 +8,30 @@ import { runCli } from './helpers/cli.mjs';
 // last took its base in. Author dates are given, so that no two commits share one by accident and a
 // rewritten commit can be told from a new one, as on GitHub.
 let clock = Date.UTC(2026, 11, 20, 10);
-function commit(root, name, text = name) {
-  writeFiles(root, { [`${name}.txt`]: `${text}\n` });
+function commit(root, name, { message = `add ${name}`, sameTime = false } = {}) {
+  writeFiles(root, { [`${name}.txt`]: `${name}\n` });
   git(root, ['add', '-A']);
-  clock += 60_000;
-  git(root, ['commit', '-m', `add ${name}`, `--date=${new Date(clock).toISOString()}`]);
+  if (!sameTime) clock += 60_000;
+  git(root, ['commit', '-m', message, `--date=${new Date(clock).toISOString()}`]);
   return sha(root);
 }
 const sha = (root, ref = 'HEAD') => git(root, ['rev-parse', ref]).trim();
 
-function repo({ prCommits = ['one', 'two', 'three'], updateFromBase = false } = {}) {
+// updateAfter: after how many of its commits the branch takes the base in, or null for never. After the
+// last one, the head is itself a merge commit, as pipeline-ready leaves it.
+function repo({ prCommits = ['one', 'two', 'three'], updateAfter = null } = {}) {
   const root = tempDir('landed-');
   git(root, ['init', '-b', 'main']);
   let forkPoint = commit(root, 'base');
   git(root, ['switch', '-c', 'pipeline/5-x']);
-  commit(root, prCommits[0]);
-  if (updateFromBase) {
+  for (const [i, name] of prCommits.entries()) {
+    commit(root, name);
+    if (i + 1 !== updateAfter) continue;
     git(root, ['switch', 'main']);
     forkPoint = commit(root, 'early');
     git(root, ['switch', 'pipeline/5-x']);
     git(root, ['merge', '--no-ff', '-m', 'Merge branch main into pipeline/5-x', 'main']);
   }
-  for (const name of prCommits.slice(1)) commit(root, name);
   const head = sha(root);
   git(root, ['switch', 'main']);
   const tip = commit(root, 'late');
@@ -47,12 +49,13 @@ const MERGES = {
     git(root, ['merge', '--ff-only', 'rebased']);
   },
 };
+const UPDATES = { '': null, ' of a branch that had taken its base in': 1, ' of a branch whose last commit takes its base in': 3 };
 const LANDED = ['one.txt', 'three.txt', 'two.txt'];
 
 for (const [how, land] of Object.entries(MERGES)) {
-  for (const updateFromBase of [false, true]) {
-    test(`landedRange after a ${how}${updateFromBase ? ' of a branch that had taken its base in' : ''}: the whole change and nothing else`, () => {
-      const r = repo({ updateFromBase });
+  for (const [of, updateAfter] of Object.entries(UPDATES)) {
+    test(`landedRange after a ${how}${of}: the whole change and nothing else`, () => {
+      const r = repo({ updateAfter });
       land(r);
       const mergeCommit = sha(r.root);
       const range = landedRange(r.root, { mergeCommit, head: r.head, recordedBase: r.forkPoint });
@@ -80,6 +83,18 @@ test('landedRange stops at the pull request that was rebased onto the base just 
   assert.equal(range.lateCommits, 2);
 });
 
+test('landedRange after a rebase counts commits that share their author, time and message one by one', () => {
+  const r = repo();
+  git(r.root, ['switch', 'pipeline/5-x']);
+  git(r.root, ['reset', '--hard', r.forkPoint]);
+  for (const name of ['one', 'two', 'three']) commit(r.root, name, { message: 'wip', sameTime: true });
+  const head = sha(r.root);
+  git(r.root, ['switch', 'main']);
+  MERGES.rebase(r);
+  const range = landedRange(r.root, { mergeCommit: sha(r.root), head, recordedBase: r.forkPoint });
+  assert.deepEqual([range.base, range.commits], [r.tip, 3]);
+});
+
 test('landedRange of a one-commit pull request, squashed or rebased', () => {
   for (const how of ['squash', 'rebase']) {
     const r = repo({ prCommits: ['one'] });
@@ -92,8 +107,8 @@ test('landedRange of a one-commit pull request, squashed or rebased', () => {
 // they were, so nothing in git says where they begin. The head held the base tip then, and that is the
 // commit GitHub recorded as the pull request's base.
 test('landedRange of commits that landed unchanged starts at the base GitHub recorded', () => {
-  for (const updateFromBase of [false, true]) {
-    const r = repo({ updateFromBase });
+  for (const updateAfter of Object.values(UPDATES)) {
+    const r = repo({ updateAfter });
     const range = landedRange(r.root, { mergeCommit: r.head, head: r.head, recordedBase: r.forkPoint });
     assert.deepEqual([range.base, range.forkPoint, range.lateCommits], [r.forkPoint, r.forkPoint, 0]);
     assert.deepEqual(git(r.root, ['diff', '--name-only', range.base, r.head]).trim().split('\n').sort(), LANDED);
