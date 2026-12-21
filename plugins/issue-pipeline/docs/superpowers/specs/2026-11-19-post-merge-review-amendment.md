@@ -1,6 +1,6 @@
 # Post-merge review amendment (2026-11-19)
 
-Amendment to `2026-09-24-issue-pipeline-design.md`, for the first version after 0.3.12 is tagged. Status: approved by the owner on 2026-12-20, with the answers recorded under "Calls the owner checked". Nothing is built.
+Amendment to `2026-09-24-issue-pipeline-design.md`, for the first version after 0.3.12 is tagged. Status: approved by the owner on 2026-12-20, with the answers recorded under "Calls the owner checked". Built in version 0.3.13; the plan, with what the builder decided, is `../plans/2026-12-21-post-merge-review.md`. The acceptance on the sandboxes has not run.
 
 ## Why
 

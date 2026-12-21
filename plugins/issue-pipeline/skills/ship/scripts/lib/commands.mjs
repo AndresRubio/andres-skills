@@ -7,8 +7,8 @@ import { loadConfig } from './config.mjs';
 import { formatMarker, parseMarker, defaultRun } from './marker.mjs';
 import { lockStatus, PIPELINE_BOTS } from './lock.mjs';
 import { checkEligibility, LANES } from './eligibility.mjs';
-import { ghJson, ghText, isRepoSlug, fetchSplitParent, fetchIssue, fetchPr, fetchFixPr, currentRepo, fetchActiveRuns, fetchPrComments, postPrComment, postIssueComment } from './github.mjs';
-import { computeVerdict, formatVerdictBody, latestVerdict, verdictHistory, revisionRounds } from './verdict.mjs';
+import { ghJson, ghText, isRepoSlug, fetchSplitParent, fetchIssue, fetchPr, fetchFixPr, currentRepo, fetchActiveRuns, fetchPrComments, fetchMergedPr, postPrComment, postIssueComment } from './github.mjs';
+import { computeVerdict, formatVerdictBody, latestVerdict, verdictHistory, revisionRounds, SHA_RE } from './verdict.mjs';
 import { fixRunBudget } from './fix-runs.mjs';
 import { waitingFor, KEY_RE } from './runs.mjs';
 import { splitInto } from './split.mjs';
@@ -19,6 +19,7 @@ import { startPreview, stopPreview } from './preview.mjs';
 import { createWorktree, isolateInPlace, removeWorktreeIfEmpty } from './worktree.mjs';
 import { diffRisk } from './diff-risk.mjs';
 import { revertCheck, changedTestFiles } from './revert-check.mjs';
+import { landedRange } from './landed.mjs';
 import { STAGE_POLICY, stageMark, readStages, stageTimings, loadUsage, buildRun, appendRun, refuseSymlink, readRunFile, sameRun, summaryLine } from './run-record.mjs';
 import { runReady, realDeps } from './ready-run.mjs';
 import { runSweep, realSweepDeps } from './sweep-run.mjs';
@@ -26,6 +27,8 @@ import { laneTarget } from './lane.mjs';
 import { sessionStarted, sessionTrace, notStartedBody, notStartedEdits, attemptComments, lockLeft, endingEdits, stoppedBody, STOP_REASONS, recordStop, stopReason, stoppedBeforeLockBody } from './ship-status.mjs';
 import { defaultVars, installFiles } from './setup.mjs';
 import { formatScoreBody } from './score.mjs';
+import { formatPostmergeBody, notReviewable } from './postmerge.mjs';
+import { runPostmergeDispatch, realPostmergeDeps, postmergeStatus, leftNoComment, MISSING_REASON } from './postmerge-run.mjs';
 import { hydrate } from './hydrate-run.mjs';
 import { aggregate, formatTable } from './metrics.mjs';
 import { collectRows } from './metrics-run.mjs';
@@ -120,11 +123,11 @@ function issueNumber(value) {
   return Number(value);
 }
 
-const SHA_RE = /^[0-9a-f]{40}$/;
-function headSha(value) {
-  if (!SHA_RE.test(value ?? '')) throw new UsageError('--head must be a 40-character SHA');
+function sha(value, option) {
+  if (!SHA_RE.test(value ?? '')) throw new UsageError(`${option} must be a 40-character SHA`);
   return value;
 }
+const headSha = (value) => sha(value, '--head');
 function prNumber(value) {
   if (!/^\d+$/.test(value ?? '') || Number(value) < 1) throw new UsageError('--pr must be a positive integer');
   return Number(value);
@@ -160,6 +163,15 @@ function realTarget(target) {
   } catch {
     return null;
   }
+}
+
+// The post-merge comment for one merged pull request. The merge commit, the head and the verdict at the
+// merge come from GitHub, never from the session.
+function postmergeBody(pr, comments, content) {
+  return formatPostmergeBody({
+    marker: formatMarker('postmerge'), mergeCommit: pr.mergeCommit.oid, head: pr.headRefOid,
+    verdict: latestVerdict(comments, pr.headRefOid)?.verdict ?? null, ...content,
+  });
 }
 
 function nowOption(value) {
@@ -476,6 +488,12 @@ export const COMMANDS = {
     if (timeoutMs !== undefined && !(Number.isInteger(timeoutMs) && timeoutMs > 0)) throw new UsageError('--timeout-ms must be a positive integer');
     return revertCheck(v.cwd ?? process.cwd(), v.base, { command: v.command, timeoutMs });
   },
+  // What a merged pull request added to its base, for the postmerge skill to read.
+  'landed-range': (argv) => {
+    const v = parse(argv, { 'merge-commit': { type: 'string' }, head: { type: 'string' }, 'recorded-base': { type: 'string' }, cwd: { type: 'string' } });
+    required(v, 'merge-commit', 'head', 'recorded-base');
+    return landedRange(v.cwd ?? process.cwd(), { mergeCommit: sha(v['merge-commit'], '--merge-commit'), head: headSha(v.head), recordedBase: sha(v['recorded-base'], '--recorded-base') });
+  },
   ready: async (argv) => {
     const v = parse(argv, { repo: { type: 'string' }, 'repo-root': { type: 'string' }, 'dry-run': { type: 'boolean' }, now: { type: 'string' } });
     required(v, 'repo', 'repo-root');
@@ -491,6 +509,42 @@ export const COMMANDS = {
     const head = headSha(v.head);
     const marker = formatMarker('score', { run: v.run ?? defaultRun(), now: v.now ? new Date(v.now) : new Date() });
     return { body: formatScoreBody({ marker, head, score: readJson(v['score-file']), model: v.model ?? null }) };
+  },
+  // The post-merge review comment. pipeline-postmerge's session posts what this prints.
+  postmerge: (argv) => {
+    const v = parse(argv, { repo: { type: 'string' }, pr: { type: 'string' }, 'findings-file': { type: 'string' }, reason: { type: 'string' }, model: { type: 'string' } });
+    required(v, 'repo', 'pr');
+    if ((v['findings-file'] !== undefined) === (v.reason !== undefined)) throw new UsageError('exactly one of --findings-file or --reason is required');
+    const number = prNumber(v.pr);
+    const content = v.reason === undefined ? { findings: readJson(v['findings-file']) } : { reason: v.reason };
+    const pr = fetchMergedPr(v.repo, number);
+    const why = notReviewable(pr);
+    if (why) throw new Error(`pull request ${number} gets no post-merge review: ${why}`);
+    return { body: postmergeBody(pr, fetchPrComments(v.repo, number), { ...content, model: v.model ?? null }) };
+  },
+  // Whether pipeline-postmerge has anything to review. With --post-missing, run after the session: when
+  // the attempt that began at --since left no comment, one with a reason goes on the pull request, so
+  // that the merge counts as tried, and the exit code is 1.
+  'postmerge-status': (argv) => {
+    const v = parse(argv, { repo: { type: 'string' }, pr: { type: 'string' }, 'post-missing': { type: 'boolean' }, since: { type: 'string' } });
+    required(v, 'repo', 'pr');
+    if (Boolean(v['post-missing']) !== (v.since !== undefined)) throw new UsageError('--post-missing and --since go together');
+    if (v.since !== undefined && !isIsoDate(v.since)) throw new UsageError('--since must be an ISO date-time');
+    const number = prNumber(v.pr);
+    const pr = fetchMergedPr(v.repo, number);
+    const comments = fetchPrComments(v.repo, number);
+    if (!v['post-missing']) return postmergeStatus({ pr, comments });
+    if (!leftNoComment({ pr, comments, since: v.since })) return { posted: false };
+    postPrComment(v.repo, number, postmergeBody(pr, comments, { reason: MISSING_REASON }));
+    throw new ExitError({ posted: true });
+  },
+  // Dispatches pipeline-postmerge for each merge that still needs its review. A dispatch that fails is
+  // reported in the result and never fails the step (post-merge review amendment).
+  'postmerge-dispatch': (argv) => {
+    const v = parse(argv, { repo: { type: 'string' }, 'repo-root': { type: 'string' }, 'dry-run': { type: 'boolean' }, now: { type: 'string' } });
+    required(v, 'repo', 'repo-root');
+    // Reads .claude/pipeline.json from the default branch (origin/HEAD), as ready does.
+    return runPostmergeDispatch({ config: loadConfig(v['repo-root']), now: nowOption(v.now), dryRun: Boolean(v['dry-run']) }, realPostmergeDeps(v.repo));
   },
   sweep: (argv) => {
     const v = parse(argv, { repo: { type: 'string' }, 'repo-root': { type: 'string' }, 'dry-run': { type: 'boolean' }, now: { type: 'string' } });

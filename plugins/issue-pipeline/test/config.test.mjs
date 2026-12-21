@@ -14,6 +14,7 @@ test('a minimal GitHub config gets every default', () => {
   assert.deepEqual(c.maxPrSize, { files: 25, lines: 800 });
   assert.equal(c.lockTtlHours, 3);
   assert.equal(c.preview, null);
+  assert.equal(c.postMergeReview, false);
   assert.deepEqual(c.protectedPathsEffective, ['.github/**', '.claude/**']);
 });
 
@@ -29,6 +30,7 @@ test('invalid configs are rejected with every problem listed', () => {
   assert.throws(() => validateConfig({ tracker: { type: 'github' }, preview: { command: 'npm run dev' } }), /\{port\}/);
   assert.throws(() => validateConfig({ tracker: { type: 'github' }, maxPrSize: { files: 6 } }), /maxPrSize/);
   assert.throws(() => validateConfig({ tracker: { type: 'github' }, maxParallel: 0 }), /maxParallel/);
+  assert.throws(() => validateConfig({ tracker: { type: 'github' }, postMergeReview: 'yes' }), /"postMergeReview" must be a boolean/);
   assert.throws(() => validateConfig([]), ConfigError);
 });
 

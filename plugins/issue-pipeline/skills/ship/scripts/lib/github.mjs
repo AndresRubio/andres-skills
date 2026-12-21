@@ -90,6 +90,13 @@ export function fetchFixPr(repo, number, gh = ghJson) {
   return viewPr(repo, number, FIX_PR_FIELDS, gh);
 }
 
+// What post-merge review reads of a pull request, one by number or the merged ones in a list.
+export const MERGED_PR_FIELDS = 'number,state,mergedAt,mergeCommit,headRefName,headRefOid,isCrossRepository';
+
+export function fetchMergedPr(repo, number, gh = ghJson) {
+  return gh(['pr', 'view', String(number), '--repo', repo, '--json', MERGED_PR_FIELDS]);
+}
+
 // Posts a comment body through a file (free text never goes on a command line). Tests set
 // ISSUE_PIPELINE_BODY_FILE so the fake gh sees a stable path.
 export function postPrComment(repo, number, body, gh = ghText, env = process.env) {
