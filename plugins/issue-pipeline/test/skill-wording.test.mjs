@@ -601,10 +601,10 @@ test('fix mode rewrites the PR description after its push, the way stage 9 write
 
 // 2026-12-18-review-round-cap-amendment.md: the review loop converges.
 
-test('fix mode applies the owner\'s reply after the round cap, and fixes every case of a finding that names a pattern', () => {
+test('fix mode applies the owner\'s reply after a cap, and fixes every case of a finding that names a pattern', () => {
   const steps = section(read('stages/fix.md'), 'Steps');
   const reply = find(steps, /^ {3}2\. \*\*The owner's reply\.\*\*.*$/m);
-  assert.match(reply, /after the round cap/);
+  assert.match(reply, /after a cap \(the `blocked` comment says no fix run starts until the owner says so/);
   assert.match(reply, /to fix or to leave/);
   const workList = find(steps, /^ {3}1\. \*\*The work list in `\$RUN_DIR\/fix-plan\.md`\*\*.*$/m);
   assert.match(workList, /names a pattern/);

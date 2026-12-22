@@ -219,7 +219,7 @@ Every stage reads its inputs from files and writes its outputs to files under `d
 - A fix run reads the latest `verdict` comment first (§7.4). Its unambiguous findings are the work list, each with file, line and correction. Review comments from trusted humans come next, then red checks, then conflicts, in the order fix.md already defines.
 - `maxFixRounds` (§4.2, default 3) bounds the loop in two places (revised 2026-12-18, version 0.3.12, `2026-12-18-review-round-cap-amendment.md`; until then a PR got at most 2 fix runs, counted by the fix session).
   - `pipeline-ready` counts the heads of the PR whose verdict is "revision needed". Once there are more than `maxFixRounds`, the next one starts no fix run: the issue goes to `needs-decision` with the findings that are still open (§7.1).
-  - Fix mode counts the fix runs the PR has had, whatever started them, by its own lock comments on the issue (`fix-runs`). At `maxFixRounds`, another run starts only on your reply.
+  - The fix runs the PR has had are counted too, whatever started them, by their lock comments on the issue. At `maxFixRounds`, another run starts only on your reply. `pipeline-ready` checks this before it starts one, and fix mode checks it again (`fix-runs`), for the runs that a reply or a person started (revised 2026-12-22, `2026-12-22-fix-run-limit-amendment.md`; until then only fix mode counted, so the refusal cost the start of a session).
 
   Whichever count is reached first sends the PR to you. A finding you want left as it is comes back at the next review, because the reviewer does not read your replies; merging or closing the PR yourself ends the loop there.
 
@@ -402,11 +402,12 @@ stateDiagram-v2
     Waiting --> Eligible: those runs are no longer in progress
     Working --> Eligible: stale lock cleared, or too many runs ahead
     NeedsDecision --> Eligible: your reply or pipeline-go
-    NeedsDecision --> PROpen: your reply to a "human decision needed" verdict, or after the round cap, starts a fix run
+    NeedsDecision --> PROpen: your reply to a "human decision needed" verdict, or after a cap, starts a fix run
     Split --> [*]: children become eligible
     PROpen --> Working: fix run (red CI, conflict, revision needed)
     PROpen --> NeedsDecision: verdict "human decision needed"
     PROpen --> NeedsDecision: verdict "revision needed" again after maxFixRounds fix rounds
+    PROpen --> NeedsDecision: a fix is needed after maxFixRounds fix runs
     PROpen --> Ready: pipeline-ready labels ready
     Ready --> PROpen: base moved; label removed, branch updated
     Ready --> Merged: you merge
@@ -430,7 +431,7 @@ flowchart LR
     PRD -->|"green, accepted, current, no conflict"| READY["label ready + ready report"]
     PRD -->|"behind base"| UPD["update branch, checks re-run"]
     PRD -->|"red CI, conflict, or verdict: revision needed"| FIX["dispatch a fix run, label pipeline-fix"]
-    PRD -->|"verdict: human decision needed, or revision needed past maxFixRounds"| ND["needs-decision on the issue"]
+    PRD -->|"verdict: human decision needed, revision needed past maxFixRounds, or maxFixRounds fix runs used"| ND["needs-decision on the issue"]
     READY --> YOU["You merge in GitHub"]
 ```
 
@@ -466,13 +467,19 @@ on pull_request closed with merged == true (Phase 2b): dispatch the sweep (§8.1
 
 start a fix run =
     if the linked issue has needs-decision: continue              # the owner's reply starts it
+    if the PR has pipeline-fix: continue                         # already asked for
+    if the PR has had maxFixRounds fix runs and no reply of the owner waits for one:
+        if pipeline-review is still running: continue            # one comment per head, so ask with its findings
+        label needs-decision on the issue once per head SHA; say there what is still open; continue
     label pipeline-fix; dispatch pipeline-ship with the PR number # needs-local: only the label
     if the dispatch fails: remove the label, so that the next pass tries again
 ```
 
+Revised 2026-12-22 (after version 0.3.14): the limit on fix runs. For red CI and conflicts only the fix session counted, after it had started, so a PR that had used up its runs paid for one more that refused to work. The gate now makes the same count from the issue it already reads (`2026-12-22-fix-run-limit-amendment.md`).
+
 Revised 2026-12-22 (version 0.3.14): how a fix run starts. The `pipeline-fix` label used to start it through a `pull_request: labeled` trigger. GitHub starts no `pull_request` workflow while the branch conflicts with its base, so a conflict got the label and never a run (pull request 35 of the private sandbox, 2026-12-21), and a pull request opened with a conflict waited for a review that never came. The same trigger also took the workflow file from an old merge commit after a change to `pipeline-ship.yml`. A dispatch depends on none of that. A fix run that stops to ask the owner is not started again until the owner replies: it has taken the label off and the conflict is still there, so the next pass would otherwise pay for the same question again. The label stays as the mark that a fix was asked for, and `pipeline-ship` no longer runs on any pull request event, so `restrict_untrusted_prs` is back at its default there.
 
-Revised 2026-12-18 (version 0.3.12): the round cap. Until then every "revision needed" verdict got the `pipeline-fix` label, and the only bound was a count the fix session made after it had started. The gate now counts the rounds from the verdict comments it already reads, so the loop between the reviewer and the fix run ends before another run is paid for. Red CI and conflicts are not rounds; fix mode's count bounds them (`2026-12-18-review-round-cap-amendment.md`).
+Revised 2026-12-18 (version 0.3.12): the round cap. Until then every "revision needed" verdict got the `pipeline-fix` label, and the only bound was a count the fix session made after it had started. The gate now counts the rounds from the verdict comments it already reads, so the loop between the reviewer and the fix run ends before another run is paid for. Red CI and conflicts are not rounds; the count of fix runs bounds them (`2026-12-18-review-round-cap-amendment.md`).
 
 Revised 2026-11-13 (version 0.3.8): the behind check used to come after the pending check. A branch that fell behind while its review ran was then reviewed, updated, and reviewed again on the merge, and the review is the costly check (pull request 35 of the sandbox paid 2.12 dollars for that second review). The update now comes first, and `pipeline-review` cancels the run of the old head.
 
@@ -710,7 +717,7 @@ What isn't adopted from Sandcastle:
 | `maxParallel` or more runs ahead once locked | Lock released + `deferred` comment. A later run (sweep, poll or `/ship`) picks it up once a slot frees |
 | Build stuck, or plan vs finding conflict | `blocked` comment + `needs-decision`; branch and worktree kept; status unchanged |
 | Verify red after 2 attempts, or Critical after 2 review rounds | Same as above |
-| PR CI red | `pipeline-fix` → fix run. Once the PR has had `maxFixRounds` fix runs, the next one stops with `needs-decision` and another starts only on your reply |
+| PR CI red | `pipeline-fix` → fix run. Once the PR has had `maxFixRounds` fix runs, no other starts: `needs-decision` on the issue, and your reply starts one |
 | `pipeline-review` verdict "revision needed" | `pipeline-fix` → fix run on the listed findings. Past `maxFixRounds` such verdicts on the PR: `needs-decision` on the issue with the Critical and Important findings, no fix run; your reply starts one |
 | `pipeline-review` verdict "human decision needed", or verdict missing or unparsable | `needs-decision` on the issue with the judgment findings; no fix run spent; your reply starts one |
 | `pipeline-review` can't finish (timeout, tool failure) | Verdict "human decision needed" with the reason; never `ready` |
