@@ -14,8 +14,9 @@ After `decideReady` answers `fix`, `decideFixStart` (`ready.mjs`) looks at the l
 
 1. The issue has `needs-decision`: wait, as before.
 2. The pull request has `pipeline-fix`: a run was already asked for, so nothing changes. The run takes that label off only after its lock comment is on the issue. The comment counts, so without this rule the last run allowed would be stopped by its own start.
-3. `fixRunBudget`, the function fix mode uses, says no: `needs-decision`. The issue gets one `blocked` comment per head with the number of runs, `maxFixRounds` and what is still open: the failed checks, the conflict, or the review's Critical and Important findings.
-4. Otherwise the fix run starts.
+3. `fixRunBudget`, the function fix mode uses, says no, and `pipeline-review` is still running on this head: wait for it. The owner gets one comment per head, so a comment about red CI alone would keep the review's findings from reaching the issue. The review job ends within 60 minutes, and its end starts the next pass.
+4. `fixRunBudget` says no and no review is running: `needs-decision`. The issue gets one `blocked` comment per head with the number of runs, `maxFixRounds` and what is still open: the failed checks, the conflict, or the review's Critical and Important findings.
+5. Otherwise the fix run starts.
 
 The owner's reply still starts one run past the limit, by the rule fix mode has: a reply that no run has answered yet.
 
@@ -28,6 +29,6 @@ The owner's reply still starts one run past the limit, by the rule fix mode has:
 
 ## Tests
 
-In `test/ready-run.test.mjs`, through `runReady` and once through the command with a fake `gh`: the limit for red CI, a conflict and a verdict; one run below the limit; the owner's reply before and after a run has answered it; a run already asked for; one comment per head.
+In `test/ready-run.test.mjs`, through `runReady` and once through the command with a fake `gh`: the limit for red CI, a conflict and a verdict; one run below the limit; the owner's reply before and after a run has answered it; a run already asked for; a review still running; one comment per head.
 
 In a sandbox, the cheapest proof is `"maxFixRounds": 1` and a pull request whose CI stays red after its first fix run. The next pass has to end in `needs-decision` with no `pipeline-ship` run.

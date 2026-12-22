@@ -116,10 +116,16 @@ export function decideFixStart({ decision, pr, issue, verdict, config }) {
   if (pr.labels.includes('pipeline-fix')) return decision;
   const { started, max, allowed } = fixRunBudget(issue, { max: config.maxFixRounds });
   if (allowed) return decision;
+  const limit = `fix run limit reached (maxFixRounds ${max})`;
+  // The owner gets one comment per head. Asked about red CI now, they would not get the findings of a
+  // review that ends later on this head.
+  if (checkState(pr.statusCheckRollup, REVIEW_CHECK) === 'pending') {
+    return { ...decision, action: 'wait', reason: `${limit}, and ${REVIEW_CHECK} is still running` };
+  }
   return {
     ...decision,
     action: 'needs-decision',
-    reason: `fix run limit reached (maxFixRounds ${max}), still open: ${stillOpen(decision)}`,
+    reason: `${limit}, still open: ${stillOpen(decision)}`,
     cap: { runs: started, max },
     findings: decision.reason === 'review' ? blockingFindings(verdict) : [],
   };

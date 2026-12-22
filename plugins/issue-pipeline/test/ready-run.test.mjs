@@ -620,3 +620,25 @@ test('the CLI counts the fix runs on the issue as GitHub returns it, and starts 
     done: ['would comment on issue 5', 'would add label needs-decision'],
   }]);
 });
+
+test('at the limit, a review that is still running is waited for, so the owner is asked once and with its findings', async () => {
+  const reviewing = { __typename: 'CheckRun', name: 'pipeline-review', status: 'IN_PROGRESS', conclusion: null };
+  const red = (review, labels = []) => basePr({ labels, statusCheckRollup: [run('test', 'FAILURE'), review] });
+  const early = fakeDeps({ prs: [red(reviewing, ['ready'])], issue: issue(['pipeline'], fixRunsOn(3)) });
+  const e = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, early.deps);
+  assert.deepEqual([e.actions[0].action, e.actions[0].reason], ['wait', 'fix run limit reached (maxFixRounds 3), and pipeline-review is still running']);
+  assert.deepEqual(early.calls, [['removeLabel', 'pr', 7, 'ready']]);
+
+  // The review ends on the same head. A comment about red CI alone would have kept this one from being posted.
+  const bodies = [];
+  const late = fakeDeps({ prs: [red(run('pipeline-review', 'FAILURE'))], comments: verdictComment('human-decision-needed', [judgmentFinding]), issue: issue(['pipeline'], fixRunsOn(3)) });
+  late.deps.comment = (kind, n, body) => bodies.push(body);
+  await runReady({ repo: REPO, config, now: NOW, run: 'local' }, late.deps);
+  assert.equal(bodies.length, 1);
+  assert.match(bodies[0], /archive deletes/);
+
+  // Below the limit nothing changes: red CI gets its fix run while the review runs.
+  const below = fakeDeps({ prs: [red(reviewing)], issue: issue(['pipeline'], fixRunsOn(2)) });
+  await runReady({ repo: REPO, config, now: NOW, run: 'local' }, below.deps);
+  assert.deepEqual(below.calls, [['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]]);
+});

@@ -469,6 +469,7 @@ start a fix run =
     if the linked issue has needs-decision: continue              # the owner's reply starts it
     if the PR has pipeline-fix: continue                         # already asked for
     if the PR has had maxFixRounds fix runs and no reply of the owner waits for one:
+        if pipeline-review is still running: continue            # one comment per head, so ask with its findings
         label needs-decision on the issue once per head SHA; say there what is still open; continue
     label pipeline-fix; dispatch pipeline-ship with the PR number # needs-local: only the label
     if the dispatch fails: remove the label, so that the next pass tries again
