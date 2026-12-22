@@ -386,12 +386,23 @@ test('pipeline-ship gives fix mode the workflow token for its checks read: check
   assert.equal(t.match(/ISSUE_PIPELINE_CHECKS_TOKEN:/g).length, 1);
 });
 
+// The lines of a workflow's pull_request and pull_request_target triggers, comments left out, whichever
+// way YAML lists their types. Empty when it has neither; it throws when `on:` is not a block of events.
+function pullRequestTrigger(workflow) {
+  const on = workflow.match(/^on:[ \t]*\n((?:(?:[ \t].*)?\n)+)/m)?.[1];
+  assert.ok(on, 'the workflow has no `on:` block');
+  const lines = on.split('\n').map((line) => line.replace(/(^|\s)#.*$/, '')).filter((line) => line.trim());
+  let inside = false;
+  return lines.filter((line) => {
+    if (/^ {2}\S/.test(line)) inside = /^ {2}["']?pull_request(_target)?["']?:/.test(line);
+    return inside;
+  }).join('\n');
+}
+
 test('no pipeline workflow runs on an edited pull request, so the fix run rewriting the description starts nothing', () => {
-  for (const name of ALL_WORKFLOWS) {
-    const t = rendered(name);
-    const pr = t.match(/^  pull_request:\n    types: \[([^\]]*)\]/m)?.[1] ?? '';
-    assert.doesNotMatch(pr, /\bedited\b/, name);
-  }
+  const triggers = Object.fromEntries(ALL_WORKFLOWS.map((name) => [name, pullRequestTrigger(rendered(name))]));
+  assert.deepEqual(Object.keys(triggers).filter((name) => triggers[name]).sort(), ['pipeline-ready.yml', 'pipeline-review.yml']);
+  for (const [name, trigger] of Object.entries(triggers)) assert.doesNotMatch(trigger, /\bedited\b/, name);
 });
 
 const ascending = (text, ...parts) => {
