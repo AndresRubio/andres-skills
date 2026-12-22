@@ -5,6 +5,7 @@ import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { renderWorkflow, defaultVars } from '../skills/ship/scripts/lib/setup.mjs';
 import { tempDir } from './helpers/git.mjs';
+import { find } from './helpers/text.mjs';
 
 const tpl = (name) => readFileSync(new URL(`../templates/github/${name}`, import.meta.url), 'utf8');
 const rendered = (name) => renderWorkflow(tpl(name), defaultVars());
@@ -123,7 +124,7 @@ test('every workflow clones the pinned plugin outside the workspace and calls it
 // The plugins the README requires, whose skills the ship stages name: folder and repository.
 const SHIP_PLUGINS = { superpowers: 'https://github.com/obra/superpowers.git', 'mattpocock-skills': 'https://github.com/mattpocock/skills.git' };
 const PLUGIN_STEP = '- name: Fetch the plugins the stages use';
-const pluginScript = () => rendered('pipeline-ship.yml').match(new RegExp(`^ {6}${PLUGIN_STEP}\\n {8}run: \\|\\n((?: {10}.*\\n)+)`, 'm'))?.[1].replace(/^ {10}/gm, '') ?? '';
+const pluginScript = () => find(rendered('pipeline-ship.yml'), new RegExp(`^ {6}${PLUGIN_STEP}\\n {8}run: \\|\\n((?: {10}.*\\n)+)`, 'm')).replace(/^ {10}/gm, '');
 
 test('the ship job fetches the plugins its stages use at a pinned commit, before Claude starts; nothing else does', () => {
   const pins = [...pluginScript().matchAll(/^fetch_plugin (\S+) (\S+) [0-9a-f]{40} # v\d+\.\d+\.\d+$/gm)].map(([, dir, url]) => [dir, url]);
@@ -309,7 +310,7 @@ test('the review may run the code of a pipeline pull request, and only of one', 
   // the review cannot call the pipeline CLI or re-run the evidence (pull requests 28 and 29 of the
   // sandbox ended as human-decision-needed that way). The switch is off only where the workflow
   // has already checked that the branch is the pipeline's own, in this repository.
-  const withBlock = (name) => rendered(name).match(new RegExp(`${CLAUDE_USES}\\n        env:\\n(?:          .*\\n)+?        with:\\n((?:          .*\\n)+)`))?.[1] ?? '';
+  const withBlock = (name) => find(rendered(name), new RegExp(`${CLAUDE_USES}\\n        env:\\n(?:          .*\\n)+?        with:\\n((?:          .*\\n)+)`));
   const review = rendered('pipeline-review.yml');
   assert.match(withBlock('pipeline-review.yml'), /^          restrict_untrusted_prs: "false"$/m);
   // The whole condition, word for word: an `||` anywhere in it would let a fork's pipeline/x branch through.
@@ -389,8 +390,7 @@ test('pipeline-ship gives fix mode the workflow token for its checks read: check
 // The lines of a workflow's pull_request and pull_request_target triggers, comments left out, whichever
 // way YAML lists their types. Empty when it has neither; it throws when `on:` is not a block of events.
 function pullRequestTrigger(workflow) {
-  const on = workflow.match(/^on:[ \t]*\n((?:(?:[ \t].*)?\n)+)/m)?.[1];
-  assert.ok(on, 'the workflow has no `on:` block');
+  const on = find(workflow, /^on:[ \t]*\n((?:(?:[ \t].*)?\n)+)/m);
   const lines = on.split('\n').map((line) => line.replace(/(^|\s)#.*$/, '')).filter((line) => line.trim());
   let inside = false;
   return lines.filter((line) => {
