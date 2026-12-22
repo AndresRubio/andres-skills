@@ -692,6 +692,12 @@ Only the tests cover these: the wait while the linked issue has `needs-decision`
 
 Where it stands: issue 48 and pull request 49 are closed and their branch is deleted. The private sandbox pins `main` of andres-skills until 0.3.14 is tagged. The public sandbox still pins 0.3.13. Private pull request 35 is `ready` at `5cbe64a` and waits for the owner's merge.
 
+## Version 0.3.15
+
+Built on the branch `feat/fix-merge-command` on 2026-12-22. The git steps of fix mode's conflict were prose that the session typed one by one, and two of the 0.3.11 corrections were about them. They are now three commands: `fix-merge` commits the run's earlier fixes and opens the merge, `fix-merge-commit` commits it, and `fix-merge-abort` drops it before a stop. The session still resolves the conflict and runs the checks in between. The conflict runs recorded above followed the prose.
+
+Not yet run in Actions. The trial, at the owner's word after the merge: a pipeline pull request that conflicts with `main`, as in the 0.3.14 trial. The session log has to show `fix-merge` and `fix-merge-commit`, with no `git merge` or `git commit` typed by hand for the merge. The private sandbox pinned `main` of andres-skills at the end of that trial, so check its pin first: while it is `main`, this version reaches it on the merge. A conflict whose right resolution isn't clear, which is the case that runs `fix-merge-abort`, is worth a second pull request.
+
 ## Conventions this work followed
 
 Git identity `AndresRubio <2109109+AndresRubio@users.noreply.github.com>`. On this machine the default SSH key for `github.com` belongs to another account; AndresRubio repositories push through the `github.com-personal` alias, which the clones already use. Commit messages and pull request bodies carry no attribution lines. Pull requests are merged by the owner, or by the session once the owner has said so in that session in their own message; without that the app's permission classifier refuses a merge. Commit message files go in the session scratchpad under a unique name, and their first line is checked in a call of its own before the commit, because two hooks in this repository can refuse a whole Bash command and a retry then commits a stale file.

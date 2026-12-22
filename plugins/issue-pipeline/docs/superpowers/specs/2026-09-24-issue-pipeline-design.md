@@ -69,7 +69,7 @@ The pipeline is mostly glue: 8 of the 11 stages call a skill that is already ins
 | Verify | `superpowers:verification-before-completion` | Evidence goes into `evidence.md` |
 | Self-review | `mattpocock-skills:code-review` (two axes), `confession-box` | Base SHA and spec path passed explicitly |
 | Finish | `superpowers:finishing-a-development-branch` | In automatic mode its menu is replaced by a fixed rule: always push and open a PR |
-| Conflict fix | none | The steps are written in `stages/fix.md`; mattpocock-skills 1.3.2 has no conflict skill |
+| Conflict fix | none | The session resolves the conflict as `stages/fix.md` says; `fix-merge`, `fix-merge-commit` and `fix-merge-abort` do the git steps around it. mattpocock-skills 1.3.2 has no conflict skill |
 
 New in `issue-pipeline`: the orchestrator, the resolve/lock stage, the grading stage, the report stage, the tracker adapters, the three GitHub workflows (`pipeline-ship`, `pipeline-review`, `pipeline-ready`), the `hydrate` and `metrics` commands and the per-repo config.
 
@@ -217,6 +217,7 @@ Every stage reads its inputs from files and writes its outputs to files under `d
 
 **Fix mode.** `/ship <PR> --fix` re-enters at stage 6, using the committed `spec.md`, `plan.md` and `progress.md`. It is used for red CI, a "revision needed" verdict from `pipeline-review`, merge conflicts (resolved as `stages/fix.md` says) and PR review comments. It needs no tracker access, because everything it needs is on the branch and the PR. It reads the PR with its checks through the pipeline CLI, with the workflow's own token in Actions (`2026-12-18-fix-checks-token-amendment.md`). After its push it rewrites the PR description the way stage 9 writes it, so the description matches the evidence on the branch.
 - A fix run reads the latest `verdict` comment first (§7.4). Its unambiguous findings are the work list, each with file, line and correction. Review comments from trusted humans come next, then red checks, then conflicts, in the order fix.md already defines.
+- The git steps of a conflict are commands, tested on real repositories (revised 2026-12-22, version 0.3.15; until then they were prose, which needed two corrections in 0.3.11). `fix-merge` commits what the run has changed so far and starts the merge without committing it. The session resolves the files it lists and runs the checks. `fix-merge-commit` then commits the resolved files with the edits they needed in other tracked files, and refuses a file that still has conflict markers. `fix-merge-abort` drops an open merge before a stop.
 - `maxFixRounds` (§4.2, default 3) bounds the loop in two places (revised 2026-12-18, version 0.3.12, `2026-12-18-review-round-cap-amendment.md`; until then a PR got at most 2 fix runs, counted by the fix session).
   - `pipeline-ready` counts the heads of the PR whose verdict is "revision needed". Once there are more than `maxFixRounds`, the next one starts no fix run: the issue goes to `needs-decision` with the findings that are still open (§7.1).
   - Fix mode counts the fix runs the PR has had, whatever started them, by its own lock comments on the issue (`fix-runs`). At `maxFixRounds`, another run starts only on your reply.
