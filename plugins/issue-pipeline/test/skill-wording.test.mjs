@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { read, section, step } from './helpers/skill.mjs';
+import { read } from './helpers/skill.mjs';
+import { after, find, section, step } from './helpers/text.mjs';
 import { PIPELINE_BOTS } from '../skills/ship/scripts/lib/lock.mjs';
 
 // Wording pins for the ship and review skills. Each test here checks that a particular sentence,
@@ -22,19 +23,19 @@ test('SKILL.md keeps variables in vars.sh', () => {
 
 test('interactive mode posts grade and assumptions comments (B1)', () => {
   const grade = read('stages/03-grade.md');
-  const gradeInteractive = grade.split('## Interactive mode')[1] ?? '';
+  const gradeInteractive = after(grade, '## Interactive mode');
   assert.match(gradeInteractive, /kind `grade`/, '03-grade.md Interactive mode must post kind `grade`');
 
   const spec = read('stages/04-spec.md');
-  const specSteps = spec.split('## Steps')[1]?.split('\n## ')[0] ?? '';
+  const specSteps = section(spec, 'Steps');
   assert.match(specSteps, /kind `assumptions`/, '04-spec.md Steps must post kind `assumptions`');
-  const specAutomatic = spec.split('## Automatic mode')[1]?.split('\n## ')[0] ?? '';
+  const specAutomatic = section(spec, 'Automatic mode');
   assert.doesNotMatch(specAutomatic, /kind `assumptions`/, '04-spec.md must not post kind `assumptions` only under Automatic mode');
 });
 
 test('a stopped run consumes pipeline-go instead of looping (B2)', () => {
   const skill = read('SKILL.md');
-  const stop = skill.split('## Stop procedure')[1]?.split('\n## ')[0] ?? '';
+  const stop = section(skill, 'Stop procedure');
   assert.match(stop, /remove-labels.*pipeline-go|pipeline-go.*remove-labels/s, 'stop procedure must remove pipeline-go');
   assert.match(stop, /accepts one set of recommendations/, 'stop procedure must explain that pipeline-go is single-use');
 
@@ -86,7 +87,7 @@ test('fix mode checks config, forked PRs and the fix-run cap with the trust flag
 
 test('the trust flags gate automatic-mode actions (B10)', () => {
   const skill = read('SKILL.md');
-  const rules = skill.split('## Hard rules')[1]?.split('\n## ')[0] ?? '';
+  const rules = section(skill, 'Hard rules');
   assert.match(rules, /trusted: true/);
   assert.match(rules, /pipeline: true/);
 
@@ -111,14 +112,14 @@ test('smaller prose fixes are in place (B11)', () => {
 });
 
 test('hard rule 3 lists what may share a command with a push (16a fix)', () => {
-  const rules = read('SKILL.md').split('## Hard rules')[1]?.split('\n## ')[0] ?? '';
-  const rule3 = rules.match(/^3\. \*\*.*$/m)?.[0] ?? '';
+  const rules = section(read('SKILL.md'), 'Hard rules');
+  const rule3 = find(rules, /^3\. \*\*.*$/m);
   assert.match(rule3, /after sourcing vars\.sh, with only `cd`, `git add`, `git commit` and `git status` in the same command/);
   assert.doesNotMatch(rule3, /as its own command/);
 });
 
 test('Setup says what a pushing command may contain, and stage 6 keeps the ledger copy out of it (16a round 2)', () => {
-  const setup = read('SKILL.md').match(/^2\. \*\*Shell variables.*$/m)?.[0] ?? '';
+  const setup = find(read('SKILL.md'), /^2\. \*\*Shell variables.*$/m);
   assert.match(setup, /A command that pushes contains only that prefix, `git add`, `git commit`, `git status` and the push itself/);
   assert.match(setup, /do anything else \(copying files, recording a SHA\) in a separate command/);
 
@@ -128,7 +129,7 @@ test('Setup says what a pushing command may contain, and stage 6 keeps the ledge
 });
 
 test('the pipeline stops win over the rulings subagent-driven-development makes by itself', () => {
-  const step3 = read('stages/06-build.md').match(/^3\. \*\*TASKS > 3:\*\*[\s\S]*?(?=^4\. )/m)?.[0] ?? '';
+  const step3 = find(read('stages/06-build.md'), /^3\. \*\*TASKS > 3:\*\*[\s\S]*?(?=^4\. )/m);
   assert.match(step3, /stop rules win over the skill's own rulings/);
   assert.doesNotMatch(step3, /Its questions for a human are handled/);
 });
@@ -152,14 +153,14 @@ test("a finding left after SDD's final review stops the run, and its ledger is s
 });
 
 test('stage 9 pushes as its own command and records the SHA in a separate one (16a fix)', () => {
-  const step1 = read('stages/09-finish.md').match(/^1\. .*$/m)?.[0] ?? '';
+  const step1 = find(read('stages/09-finish.md'), /^1\. .*$/m);
   assert.match(step1, /push with `git push -u origin "\$BRANCH"` as its own command/);
   assert.match(step1, /as a separate command, record the SHA: `echo "SHA='\$\(git rev-parse HEAD\)'" >> "\$RUN_DIR\/vars\.sh"`/);
 });
 
 test('hard rule 3 names the run guard hook and the stop procedure (16a)', () => {
-  const rules = read('SKILL.md').split('## Hard rules')[1]?.split('\n## ')[0] ?? '';
-  const rule3 = rules.match(/^3\. \*\*.*$/m)?.[0] ?? '';
+  const rules = section(read('SKILL.md'), 'Hard rules');
+  const rule3 = find(rules, /^3\. \*\*.*$/m);
   assert.match(rule3, /run guard/);
   assert.match(rule3, /plugin hook/);
   assert.match(rule3, /stop procedure/);
@@ -167,15 +168,15 @@ test('hard rule 3 names the run guard hook and the stop procedure (16a)', () => 
 });
 
 test('hard rule 7 only runs the stop procedure once the lock is taken (R3)', () => {
-  const rules = read('SKILL.md').split('## Hard rules')[1]?.split('\n## ')[0] ?? '';
-  const rule7 = rules.match(/^7\. \*\*.*$/m)?.[0] ?? '';
+  const rules = section(read('SKILL.md'), 'Hard rules');
+  const rule7 = find(rules, /^7\. \*\*.*$/m);
   assert.match(rule7, /If this run has already taken the lock/);
   assert.match(rule7, /before the lock, just stop, changing nothing on the tracker/);
 });
 
 test('hard rule 12 ties the end of an automatic run to the end of the turn, and names every proper ending', () => {
-  const rules = read('SKILL.md').split('## Hard rules')[1]?.split('\n## ')[0] ?? '';
-  const rule12 = rules.match(/^12\. \*\*.*$/m)?.[0] ?? '';
+  const rules = section(read('SKILL.md'), 'Hard rules');
+  const rule12 = find(rules, /^12\. \*\*.*$/m);
   assert.match(rule12, /In automatic mode the run ends the first time you end your turn/);
   assert.match(rule12, /never end a turn while the run still has a step to do/);
   // The endings a run may have. Leaving one out would forbid a proper stop.
@@ -200,7 +201,7 @@ test('an existing PR is reused, not treated as a shortcut to stage 10 (R5)', () 
   const finish = read('stages/09-finish.md');
   assert.doesNotMatch(finish, /go straight to stage 10/);
   assert.match(finish, /reuse it, skipping only the create step/);
-  const automatic = finish.split('## Automatic mode')[1]?.split('\n## ')[0] ?? '';
+  const automatic = section(finish, 'Automatic mode');
   assert.match(automatic, /continue with the remaining steps/);
 });
 
@@ -260,7 +261,7 @@ test('fix mode takes the lock like stage 0 steps 10 and 12, and posts a report o
 
 test("SKILL.md's interactive stop posts a report before removing pipeline-working (16c)", () => {
   const stop = section(read('SKILL.md'), 'Stop procedure');
-  const interactive = stop.match(/^2\. \*\*Interactive mode:\*\*.*$/m)?.[0] ?? '';
+  const interactive = find(stop, /^2\. \*\*Interactive mode:\*\*.*$/m);
   const reportAt = interactive.indexOf('kind `report`');
   const releaseAt = interactive.indexOf('tracker:remove-labels` `pipeline-working`');
   assert.ok(reportAt >= 0 && releaseAt > reportAt, interactive);
@@ -290,7 +291,7 @@ test('stage 3 refreshes the count, passes it to grade, and waits through a verif
     assert.ok(grade.includes(needle), `03-grade.md lacks ${needle}`);
   }
   assert.match(grade, /Reply to resume, or add `pipeline-go` to accept the recommendations; it also lets this issue run alongside runs in progress\./);
-  const wait = section(grade, 'Automatic mode').split('- **wait:**')[1] ?? '';
+  const wait = after(section(grade, 'Automatic mode'), '- **wait:**');
   assert.ok(wait, '03-grade.md Automatic mode needs a **wait:** case');
   assert.doesNotMatch(wait, /add-blocked-by/);
   assert.doesNotMatch(wait, /tracker:add-labels/);
@@ -308,7 +309,7 @@ test('stage 3 refreshes the count, passes it to grade, and waits through a verif
 
 test('interactive fork and too-big ask the wait question first, before the fork questions or the split choice (16c round 2)', () => {
   const interactive = section(read('stages/03-grade.md'), 'Interactive mode');
-  const line = (verdict) => interactive.split('\n').find((l) => l.startsWith(`- **${verdict}:**`)) ?? '';
+  const line = (verdict) => find(interactive, new RegExp(`^- \\*\\*${verdict}:\\*\\*.*$`, 'm'));
   const fork = line('fork');
   assert.match(fork, /`waitFor`/, fork);
   assert.ok(fork.indexOf('wait question') >= 0 && fork.indexOf('wait question') < fork.indexOf('ask the questions one at a time'), fork);
@@ -317,16 +318,16 @@ test('interactive fork and too-big ask the wait question first, before the fork 
   assert.ok(big.indexOf('wait question') >= 0 && big.indexOf('wait question') < big.indexOf('show the proposed split'), big);
   for (const l of [fork, big]) assert.doesNotMatch(l, /Went ahead alongside/, 'the go-ahead is recorded once, in the wait question');
 
-  const question = interactive.split('**The wait question.**')[1] ?? '';
+  const question = after(interactive, '**The wait question.**');
   assert.match(question, /Wait for <labels> \(posts `deferred` and stops\), or go ahead alongside\?/);
-  const onWait = question.split('\n').find((l) => l.startsWith('- **On wait:**')) ?? '';
+  const onWait = find(question, /^- \*\*On wait:\*\*.*$/m);
   assert.match(onWait, /\*\*Verdict:\*\* \\`wait\\`|\*\*Verdict:\*\* `wait`/, onWait);
   assert.match(onWait, /Also found: <the fork or too-big reasons>\. They are graded again when the issue can start\./);
   assert.doesNotMatch(onWait, /are asked when/);
   assert.match(onWait, /automatic \*\*wait\*\* steps with grade\.json's `waitFor` and `waitLine`/);
   assert.match(onWait, /no fork question/i);
   assert.ok(onWait.indexOf('Verdict') < onWait.indexOf('automatic **wait** steps'), 'grade.md is rewritten before the wait steps post it');
-  const onGo = question.split('\n').find((l) => l.startsWith('- **On go ahead:**')) ?? '';
+  const onGo = find(question, /^- \*\*On go ahead:\*\*.*$/m);
   assert.match(onGo, /`waitOverride`/);
   assert.match(onGo, /Went ahead alongside <labels>: you/);
   assert.match(onGo, /fork questions or the split choice/);
@@ -335,7 +336,7 @@ test('interactive fork and too-big ask the wait question first, before the fork 
 test('"## Waiting for" is appended once, by the automatic wait steps; the interactive paths only refer to them (16c round 2)', () => {
   const grade = read('stages/03-grade.md');
   assert.equal(grade.match(/[Aa]ppend[^\n]*"## Waiting for"/g)?.length, 1);
-  assert.match(section(grade, 'Automatic mode').split('- **wait:**')[1] ?? '', /^\s*1\. Append a "## Waiting for" section/);
+  assert.match(after(section(grade, 'Automatic mode'), '- **wait:**'), /^\s*1\. Append a "## Waiting for" section/);
   assert.doesNotMatch(section(grade, 'Interactive mode'), /[Aa]ppend[^\n]*"## Waiting for"/);
 });
 
@@ -345,17 +346,17 @@ test('research skips runs that can never be waited on and survives a failed fetc
   assert.match(step1, /`issue` is `null`/);
   assert.match(step1, /\$RUN_DIR\/inflight\/<key>\/error\.txt/);
   assert.match(research, /for a PR run, its title; the diff is its evidence/);
-  const overlap = research.split('**In-flight overlap:**')[1]?.split('\n   - ')[0] ?? '';
+  const overlap = after(research, '**In-flight overlap:**').split('\n   - ')[0];
   assert.match(overlap, /for each run in `ahead` whose `issue` isn't `null`/);
 });
 
 test("SKILL.md rebuilds active-runs.json without --expect-locked, and warns before a user-ended report ends a wait (16c round 1)", () => {
   const skill = read('SKILL.md');
-  const rebuild = skill.match(/rebuild RUN_DIR's inputs[^\n]*/)?.[0] ?? '';
+  const rebuild = find(skill, /rebuild RUN_DIR's inputs[^\n]*/);
   assert.match(rebuild, /`tracker:active-runs` \(without `--expect-locked`/);
   assert.doesNotMatch(rebuild.replace('without `--expect-locked`', ''), /--expect-locked/);
   const stop = section(skill, 'Stop procedure');
-  const interactive = stop.match(/^2\. \*\*Interactive mode:\*\*.*$/m)?.[0] ?? '';
+  const interactive = find(stop, /^2\. \*\*Interactive mode:\*\*.*$/m);
   const warnAt = interactive.indexOf('waiting-for');
   assert.ok(warnAt >= 0 && warnAt < interactive.indexOf('kind `report`'), interactive);
   assert.match(interactive, /ends that wait/);
@@ -368,7 +369,7 @@ test('the grade template has the Waits for row (16c)', () => {
 });
 
 test('the active-runs tracker operation runs the CLI and says the text is untrusted data (16c)', () => {
-  const ops = read('trackers/github.md').split('\n## ').find((s) => s.startsWith('active-runs')) ?? '';
+  const ops = section(read('trackers/github.md'), 'active-runs');
   assert.match(ops, /node "\$PIPELINE" active-runs --repo "\$REPO" --issue "\$NUMBER" --config-file "\$RUN_DIR\/config\.json" > "\$RUN_DIR\/active-runs\.json"/);
   for (const field of ['self', 'runs', 'ahead', 'maxParallel', 'admitted', 'related', 'textWithheld']) assert.match(ops, new RegExp(`\`${field}`));
   assert.match(ops, /untrusted/);
@@ -394,8 +395,8 @@ test('Phase 2a: stage 9 writes intent and diff risk into the PR body', () => {
 });
 
 test('stage 9 puts the rulings subagent-driven-development made without stopping into the PR body', () => {
-  const step3 = read('stages/09-finish.md').match(/^3\. Write the PR body[\s\S]*?(?=^4\. )/m)?.[0] ?? '';
-  const rulings = step3.match(/^ {3}\d+\. \*\*Rulings\*\*.*$/m)?.[0] ?? '';
+  const step3 = find(read('stages/09-finish.md'), /^3\. Write the PR body[\s\S]*?(?=^4\. )/m);
+  const rulings = find(step3, /^ {3}\d+\. \*\*Rulings\*\*.*$/m);
   assert.match(rulings, /TASKS > 3/);
   assert.match(rulings, /SDD ledger/);
   assert.match(rulings, /`Ruling:`/);
@@ -425,10 +426,10 @@ test('Phase 2a: fix mode removes pipeline-fix first, reads the verdict, then the
 
 test('token leaks: SKILL.md has the output rule, the effort column and the subagent rules', () => {
   const text = read('SKILL.md');
-  const rules = text.split('## Hard rules')[1]?.split('\n## ')[0] ?? '';
+  const rules = section(text, 'Hard rules');
   assert.match(rules, /^11\. \*\*Keep tool output short\.\*\*/m);
   assert.match(rules, /tail -n 40/);
-  const policy = text.split('## Model policy')[1] ?? '';
+  const policy = after(text, '## Model policy');
   assert.match(policy, /\| Work \| Model \| Effort \|/);
   assert.match(policy, /`--effort` in `claude_args`/);
   assert.match(policy, /three steps or fewer/);
@@ -518,7 +519,7 @@ test('review SKILL.md installs dependencies in the worktree during Setup', () =>
 });
 
 test('review SKILL.md allows bare npx rows only for installed local bins, run as `npx --no` (final review I11)', () => {
-  const step = readReview('SKILL.md').match(/^2\. \*\*Re-run the evidence\.\*\*.*$/m)?.[0] ?? '';
+  const step = find(readReview('SKILL.md'), /^2\. \*\*Re-run the evidence\.\*\*.*$/m);
   assert.match(step, /`npx <tool> …` or `npx --no <tool> …` only when `<tool>` is a bare name .* and `\$WT\/node_modules\/\.bin\/<tool>` exists/);
   assert.match(step, /always run as `npx --no <tool> …`/);
 });
@@ -563,7 +564,7 @@ test('the guard keeps grade.md for its blocked comment and gives that comment it
 test('when the split cannot finish, the blocked comment is tried once and the run stops either way', () => {
   const tooBig = section(read('stages/03-grade.md'), 'Automatic mode').split('- **too-big:**')[1].split('\n- **wait:**')[0];
   for (const n of [5, 6]) {
-    const text = tooBig.match(new RegExp(`^  ${n}\\. .*$`, 'm'))?.[0] ?? '';
+    const text = find(tooBig, new RegExp(`^  ${n}\\. .*$`, 'm'));
     assert.match(text, /try once to `tracker:post-comment` kind `blocked`/, `step ${n}`);
     assert.match(text, /apply hard rule 7, whether or not that comment went through/, `step ${n}`);
   }
@@ -575,7 +576,7 @@ test('the GitHub tracker adds labels to an issue other than NUMBER when told to'
 
 test('fix mode reads the pull request with its checks through the pr command, never with its own gh pr view', () => {
   const fix = read('stages/fix.md');
-  const step2 = fix.match(/^2\. .*$/m)?.[0] ?? '';
+  const step2 = find(fix, /^2\. .*$/m);
   assert.match(step2, /^2\. `node "\$PIPELINE" pr <PR> --repo "\$REPO" > "\$RUN_DIR\/pr\.json"`/);
   assert.match(step2, /ISSUE_PIPELINE_CHECKS_TOKEN/);
   assert.doesNotMatch(fix, /gh pr view[^`]*statusCheckRollup/);
@@ -601,20 +602,20 @@ test('fix mode rewrites the PR description after its push, the way stage 9 write
 
 // 2026-12-18-review-round-cap-amendment.md: the review loop converges.
 
-test('fix mode applies the owner\'s reply after the round cap, and fixes every case of a finding that names a pattern', () => {
+test('fix mode applies the owner\'s reply after a cap, and fixes every case of a finding that names a pattern', () => {
   const steps = section(read('stages/fix.md'), 'Steps');
-  const reply = steps.match(/^ {3}2\. \*\*The owner's reply\.\*\*.*$/m)?.[0] ?? '';
-  assert.match(reply, /after the round cap/);
+  const reply = find(steps, /^ {3}2\. \*\*The owner's reply\.\*\*.*$/m);
+  assert.match(reply, /after a cap \(the `blocked` comment says no fix run starts until the owner says so/);
   assert.match(reply, /to fix or to leave/);
-  const workList = steps.match(/^ {3}1\. \*\*The work list in `\$RUN_DIR\/fix-plan\.md`\*\*.*$/m)?.[0] ?? '';
+  const workList = find(steps, /^ {3}1\. \*\*The work list in `\$RUN_DIR\/fix-plan\.md`\*\*.*$/m);
   assert.match(workList, /names a pattern/);
   assert.match(workList, /fix every place it lists/);
   assert.match(workList, /git diff "\$BASE_SHA"/);
 });
 
 test('stage 9 writes How to revert into the PR body, after the self-review and the rulings', () => {
-  const step3 = read('stages/09-finish.md').match(/^3\. Write the PR body[\s\S]*?(?=^4\. )/m)?.[0] ?? '';
-  const revert = step3.match(/^ {3}\d+\. \*\*How to revert:\*\*.*$/m)?.[0] ?? '';
+  const step3 = find(read('stages/09-finish.md'), /^3\. Write the PR body[\s\S]*?(?=^4\. )/m);
+  const revert = find(step3, /^ {3}\d+\. \*\*How to revert:\*\*.*$/m);
   assert.match(revert, /one or two lines/);
   assert.match(revert, /merge commit/);
   assert.match(revert, /a plain revert leaves behind/);
@@ -638,10 +639,10 @@ test('review SKILL.md saves the earlier verdicts in Setup and reads them as data
 });
 
 // Both checks belong to the step that reads the diff, so no later step changes its number.
-const reviewStep5 = () => readReview('SKILL.md').split('## Procedure')[1].split('\n## ')[0].match(/^5\. \*\*Read the diff adversarially\.\*\*[\s\S]*?(?=^6\. \*\*Classify each finding\.\*\*)/m)?.[0] ?? '';
+const reviewStep5 = () => find(section(readReview('SKILL.md'), 'Procedure'), /^5\. \*\*Read the diff adversarially\.\*\*[\s\S]*?(?=^6\. \*\*Classify each finding\.\*\*)/m);
 
 test('review SKILL.md carries an open finding forward in the same words, never reverses a correction, and posts a Minor finding once', () => {
-  const earlier = reviewStep5().match(/^ {3}- Earlier rounds\..*$/m)?.[0] ?? '';
+  const earlier = find(reviewStep5(), /^ {3}- Earlier rounds\..*$/m);
   assert.match(earlier, /history\.json/);
   assert.match(earlier, /same `problem` and `correction`/);
   assert.match(earlier, /`judgment` finding/);
@@ -655,7 +656,7 @@ test('review SKILL.md carries an open finding forward in the same words, never r
 });
 
 test('review SKILL.md writes one finding for a class of defect, with every place it occurs', () => {
-  const klass = reviewStep5().match(/^ {3}- One finding per class of defect\..*$/m)?.[0] ?? '';
+  const klass = find(reviewStep5(), /^ {3}- One finding per class of defect\..*$/m);
   assert.match(klass, /search the diff for the other cases/);
   assert.match(klass, /`problem` names the pattern and lists every other case as `file:line`/);
   assert.match(klass, /`correction` says what to change in all of them/);
