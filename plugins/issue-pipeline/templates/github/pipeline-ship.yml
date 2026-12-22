@@ -23,7 +23,8 @@ permissions:
   issues: write
   pull-requests: write
   id-token: write
-  # For fix mode's read of a pull request's checks, the one read the session's own token cannot make.
+  # For fix mode's read of a pull request's checks, which the session's own token cannot make on a
+  # private repository.
   # gh asks for the workflow run behind each check too, which needs actions: read.
   actions: read
   checks: read
@@ -103,8 +104,9 @@ jobs:
           CI: 'true'
           ISSUE_PIPELINE_HOME: ${{ runner.temp }}/issue-pipeline
           # The token claude-code-action gives the session cannot read a pull request's checks on a
-          # private repository. Fix mode reads them through the pipeline CLI with this one instead,
-          # which can do nothing the session's own token cannot.
+          # private repository. Fix mode reads them through the pipeline CLI with this one instead.
+          # The session holds this token too, with everything in `permissions` above: besides checks
+          # it can read statuses and workflow runs with their logs.
           ISSUE_PIPELINE_CHECKS_TOKEN: ${{ github.token }}
           # claude-code-action ends the run at the session's first result message, and a session that
           # leaves a subagent or a command in the background ends its turn to wait for it. With this

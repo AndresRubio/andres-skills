@@ -3,15 +3,24 @@ import assert from 'node:assert/strict';
 import { FIX_PR_FIELDS } from '../skills/ship/scripts/lib/github.mjs';
 import { runCli } from './helpers/cli.mjs';
 import { fakeGh, ghCalls, ghTokens } from './helpers/fake-gh.mjs';
+import { read } from './helpers/skill.mjs';
 
 const REPO = 'o/r';
 const pr = { number: 35, headRefName: 'pipeline/15-archive', labels: [{ name: 'pipeline-fix' }], statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', conclusion: 'SUCCESS' }] };
 const routes = () => ({ [`pr view 35 --repo ${REPO} --json ${FIX_PR_FIELDS}`]: pr });
 
-test('FIX_PR_FIELDS holds every field fix mode reads, the checks among them', () => {
-  for (const field of ['number', 'url', 'headRefName', 'headRefOid', 'baseRefName', 'labels', 'mergeable', 'statusCheckRollup', 'comments', 'reviews', 'body', 'isCrossRepository']) {
-    assert.ok(FIX_PR_FIELDS.split(',').includes(field), field);
-  }
+// The fields `gh pr view --json` offers, from its own error message (gh 2.x).
+const GH_PR_FIELDS = 'additions assignees author autoMergeRequest baseRefName baseRefOid body changedFiles closed closedAt closingIssuesReferences comments commits createdAt deletions files fullDatabaseId headRefName headRefOid headRepository headRepositoryOwner id isCrossRepository isDraft labels latestReviews maintainerCanModify mergeCommit mergeStateStatus mergeable mergedAt mergedBy milestone number potentialMergeCommit projectCards projectItems reactionGroups reviewDecision reviewRequests reviews state statusCheckRollup title updatedAt url'.split(' ');
+
+test('the pr command asks gh for every pull request field that fix.md names', () => {
+  const fix = read('stages/fix.md');
+  const named = GH_PR_FIELDS.filter((field) => fix.includes(`\`${field}\``) || fix.includes(`<${field}>`));
+  // fix.md names this one in prose, as the place where NUMBER comes from.
+  assert.match(fix, /the issue number in the body's `Fixes #N`/);
+  named.push('body');
+  assert.ok(named.includes('statusCheckRollup') && named.includes('mergeable'), `found only ${named}`);
+  const asked = FIX_PR_FIELDS.split(',');
+  assert.deepEqual(named.filter((field) => !asked.includes(field)), []);
 });
 
 test('pr reads the pull request with its checks in one call, through ISSUE_PIPELINE_CHECKS_TOKEN', () => {

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { COMMANDS } from '../skills/ship/scripts/lib/commands.mjs';
 import { checkCommand } from '../skills/ship/scripts/lib/guard.mjs';
-import { headings, section, step } from './helpers/skill.mjs';
+import { headings } from './helpers/skill.mjs';
+import { section, step } from './helpers/text.mjs';
 
 // The postmerge skill's text against the code and against the amendment. Whether the agent follows it
 // is only shown by a sandbox run.
