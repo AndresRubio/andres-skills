@@ -33,7 +33,7 @@ Fix mode's step 2 calls `node "$PIPELINE" pr <PR> --repo "$REPO" > "$RUN_DIR/pr.
 
 In `templates/github/pipeline-ship.yml`, `permissions` gains `actions: read`, `checks: read` and `statuses: read`, and the "Run the pipeline" step sets `ISSUE_PIPELINE_CHECKS_TOKEN: ${{ github.token }}`, with a comment saying why. The route and check steps get nothing new.
 
-Putting `github.token` in the session's environment gives the session no power it lacks: the job's token can write contents, issues and pull requests, and so can the token the session already holds. Its pushes and labels start no workflows. The run guard already refuses the environment tricks that would point `git` or `gh` somewhere else.
+Putting `github.token` in the session's environment lets the session read checks on a private repository, which its own token cannot do. The job's token can also read statuses and, since the correction below, workflow runs with their logs. It can write contents, issues and pull requests, and so can the token the session already holds. Its pushes and labels start no workflows. The run guard already refuses the environment tricks that would point `git` or `gh` somewhere else.
 
 ### Correction after the first run
 
@@ -43,7 +43,7 @@ The first fix run with this change, `pipeline-ship` 50412431646 on 2026-12-18, g
 GraphQL: Resource not accessible by integration (repository.pullRequest.statusCheckRollup.nodes.0.commit.statusCheckRollup.contexts.nodes.0.checkSuite.workflowRun)
 ```
 
-`gh pr view --json statusCheckRollup` asks for the workflow run behind each check, and reading it needs actions read. `pipeline-ready` never showed this because its workflow has `actions: write` for the sweep. So `pipeline-ship` also asks for `actions: read`. That grants reading the repository's workflow runs and their logs, which the session's own token can already do through the action.
+`gh pr view --json statusCheckRollup` asks for the workflow run behind each check, and reading it needs actions read. `pipeline-ready` never showed this because its workflow has `actions: write` for the sweep. So `pipeline-ship` also asks for `actions: read`. That lets the session read the repository's workflow runs and their logs with this token. Whether its own token can read them too has not been checked.
 
 ## Spec and doc changes
 

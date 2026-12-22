@@ -5,7 +5,8 @@ import path from 'node:path';
 import { COMMANDS } from '../skills/ship/scripts/lib/commands.mjs';
 import { MARKER_KINDS } from '../skills/ship/scripts/lib/marker.mjs';
 import { STOP_REASONS } from '../skills/ship/scripts/lib/ship-status.mjs';
-import { SKILL_DIR, read, headings, markdownFiles, section, step } from './helpers/skill.mjs';
+import { SKILL_DIR, read, headings, markdownFiles } from './helpers/skill.mjs';
+import { section, step } from './helpers/text.mjs';
 
 // The ship skill's text against the code and against itself: every CLI command it names exists,
 // every tracker operation and marker kind it uses is defined, the stage table matches stages/ on
@@ -34,7 +35,7 @@ test('every stop before the lock names a reason the CLI takes, and every reason 
     }
   }
   assert.deepEqual([...used].sort(), [...STOP_REASONS].sort(), 'every reason the CLI takes is used by a stage');
-  const procedure = read('SKILL.md').split('## Stop procedure')[1]?.split('\n## ')[0] ?? '';
+  const procedure = section(read('SKILL.md'), 'Stop procedure');
   assert.match(procedure, /stop before the lock[\s\S]*`node "\$PIPELINE" stopped --run-dir "\$RUN_DIR" --reason <code>`/);
 });
 
@@ -115,7 +116,7 @@ test('SKILL.md is a model-invocable skill named ship', () => {
 
 test('SKILL.md carries the twelve hard rules and the stop procedure', () => {
   const text = read('SKILL.md');
-  const rules = text.split('## Hard rules')[1]?.split('\n## ')[0] ?? '';
+  const rules = section(text, 'Hard rules');
   for (let n = 1; n <= 12; n += 1) assert.match(rules, new RegExp(`^${n}\\. \\*\\*`, 'm'), `hard rule ${n} missing`);
   assert.doesNotMatch(rules, /^13\. /m, 'a thirteenth hard rule needs this test to name it');
   assert.ok(headings(text).includes('Stop procedure'));
