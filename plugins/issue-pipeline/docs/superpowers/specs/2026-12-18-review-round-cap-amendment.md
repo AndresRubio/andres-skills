@@ -1,6 +1,6 @@
 # Review round cap amendment (2026-12-18)
 
-Amendment to `2026-09-24-issue-pipeline-design.md`, for issue-pipeline 0.3.12. Status: written and built on 2026-12-18 on the branch `feat/review-loop-cap`, at the owner's request, and waiting for the owner's review. Not yet run in Actions.
+Amendment to `2026-09-24-issue-pipeline-design.md`, for issue-pipeline 0.3.12. Status: written and built on 2026-12-18 on the branch `feat/review-loop-cap`, at the owner's request, and waiting for the owner's review. Not yet run in Actions. Revised on 2026-12-22 by `2026-12-22-fix-run-limit-amendment.md`: the gate now also stops a fix run for red CI or a conflict once the pull request has had `maxFixRounds` of them, which this document left to fix mode.
 
 ## Why
 

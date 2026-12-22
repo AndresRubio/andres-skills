@@ -538,3 +538,85 @@ test('blockedBody keeps its text for a human decision and says what happened whe
   // After a reply has started more runs, the comment gives the number of rounds there have been.
   assert.match(blockedBody({ pr, findings: [blocking], reason: 'x', cap: { rounds: 6, max: 3 }, marker }), /on 6 heads of this pull request and `maxFixRounds` is 3,/);
 });
+
+// The limit on fix runs of every kind (2026-12-22-fix-run-limit-amendment.md). Each run leaves its lock
+// comment on the linked issue and ends with a report.
+const rawFixRuns = (n) => Array.from({ length: n }, (_, i) => [
+  ['lock', `2026-10-07T0${i + 1}:00:00Z`, 'Fix run started — lane github, mode auto, PR #7.'],
+  ['report', `2026-10-07T0${i + 1}:30:00Z`, 'Fix run finished on PR #7.'],
+]).flat().map(([kind, at, text], i) => ({ id: 100 + i, user: { login: 'claude[bot]' }, author_association: 'NONE', created_at: at, body: `**[issue-pipeline]** ${kind} · ${at} · local\n\n${text}` }));
+const fixRunsOn = (n) => normalizeComments(rawFixRuns(n));
+const ownerReply = (at) => normalizeComments([{ id: 200, user: { login: 'someone' }, author_association: 'OWNER', created_at: at, body: 'update the snapshot' }]);
+const redCi = (over = {}) => basePr({ statusCheckRollup: [run('test', 'FAILURE'), run('pipeline-review', 'SUCCESS')], ...over });
+const conflicting = (over = {}) => basePr({ mergeable: 'CONFLICTING', ...over });
+const LIMIT_LINE = `No fix run starts on PR #7 at head \`${HEAD.slice(0, 7)}\` until you say so: 3 have started and \`maxFixRounds\` is 3.`;
+const LIMIT_ASK = 'Reply here with what the fix run should do; a fix run on PR #7 then applies it. To end this without a fix, merge or close the pull request yourself. Nothing is changed until you reply.';
+
+test('after maxFixRounds fix runs, no other is paid for: red CI, a conflict and a verdict go to the owner', async () => {
+  for (const [pr, comments, open] of [
+    [redCi({ labels: ['ready'] }), verdictComment('accepted'), 'Reason: fix run limit reached (maxFixRounds 3), still open: failed checks (test).'],
+    [conflicting({ labels: ['ready'] }), verdictComment('accepted'), 'Reason: fix run limit reached (maxFixRounds 3), still open: a conflict with the base.'],
+    [reviewRed(), [verdictAt(1, HEAD, 'revision-needed', [blocking, nit])], '### 1. src/list.ts:12 — off by one'],
+  ]) {
+    const bodies = [];
+    const { deps, calls } = fakeDeps({ prs: [pr], comments, issue: issue(['pipeline'], fixRunsOn(3)) });
+    const post = deps.comment;
+    deps.comment = (kind, n, body) => { bodies.push(body); post(kind, n, body); };
+    const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
+    assert.deepEqual(calls, [
+      ['removeLabel', 'pr', 7, 'ready'],
+      ['comment', 'issue', 5, '**[issue-pipeline]** blocked · 2026-10-07T10:00:00Z · local'],
+      ['addLabel', 'issue', 5, 'needs-decision'],
+    ], open);
+    assert.deepEqual([r.actions[0].action, r.actions[0].reason.startsWith('fix run limit reached (maxFixRounds 3)')], ['needs-decision', true]);
+    const lines = bodies[0].split('\n');
+    assert.deepEqual([lines[2], lines[4], lines.at(-1)], [LIMIT_LINE, open, LIMIT_ASK]);
+    assert.doesNotMatch(bodies[0], /unused import/, 'Minor findings stay on the pull request');
+  }
+});
+
+test('below the limit a fix run starts, and at the limit the owner\'s new reply starts one more', async () => {
+  const start = [['addLabel', 'pr', 7, 'pipeline-fix'], ['dispatchFix', 7]];
+  for (const comments of [fixRunsOn(2), [...fixRunsOn(3), ...ownerReply('2026-10-07T08:00:00Z')]]) {
+    const { deps, calls } = fakeDeps({ prs: [redCi()], comments: verdictComment('accepted'), issue: issue(['pipeline'], comments) });
+    await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
+    assert.deepEqual(calls, start);
+  }
+  // A reply the third run has already answered starts nothing.
+  const answered = fakeDeps({ prs: [redCi()], comments: verdictComment('accepted'), issue: issue(['pipeline'], [...fixRunsOn(3), ...ownerReply('2026-10-07T03:10:00Z')]) });
+  const r = await runReady({ repo: REPO, config, now: NOW, run: 'local' }, answered.deps);
+  assert.equal(r.actions[0].action, 'needs-decision');
+});
+
+test('the limit does not question a run that was already asked for', async () => {
+  // Its lock comment counts as soon as it is posted, and pipeline-fix comes off only after that.
+  const { deps, calls } = fakeDeps({ prs: [redCi({ labels: ['pipeline-fix'] })], comments: verdictComment('accepted'), issue: issue(['pipeline'], fixRunsOn(3)) });
+  await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
+  assert.deepEqual(calls, []);
+});
+
+test('the limit\'s comment is posted once per head', async () => {
+  const posted = asComment(9, `**[issue-pipeline]** blocked · 2026-10-07T10:00:00Z · local\n\n${LIMIT_LINE}`);
+  const { deps, calls } = fakeDeps({ prs: [redCi()], comments: verdictComment('accepted'), issue: issue(['pipeline'], [...fixRunsOn(3), ...posted]) });
+  await runReady({ repo: REPO, config, now: NOW, run: 'local' }, deps);
+  assert.deepEqual(calls, [['addLabel', 'issue', 5, 'needs-decision']]);
+});
+
+test('the CLI counts the fix runs on the issue as GitHub returns it, and starts none at the limit', () => {
+  const dir = fakeGh({
+    ...waitingRoutes(),
+    [`pr view 7 --repo ${REPO} --json ${PR_CHECKS_FIELDS}`]: conflicting({ statusCheckRollup: [run('test', 'SUCCESS')] }),
+    [`api --paginate --slurp repos/${REPO}/issues/7/comments`]: [[]],
+    [`api repos/${REPO}/issues/5`]: { number: 5, title: 't', body: '', state: 'open', user: { login: 'someone' }, author_association: 'OWNER', labels: [{ name: 'pipeline' }] },
+    [`api --paginate --slurp repos/${REPO}/issues/5/comments`]: [rawFixRuns(3)],
+    [`api repos/${REPO}/issues/5/dependencies/blocked_by`]: [],
+    [`api repos/${REPO}/issues/5/sub_issues`]: [],
+  });
+  const { root } = makeRepoWithOrigin({ '.claude/pipeline.json': JSON.stringify({ tracker: { type: 'github' }, ciChecks: ['test'] }) });
+  const r = runCli(['ready', '--repo', REPO, '--repo-root', root, '--dry-run'], { env: { PATH: `${dir}:${process.env.PATH}` } });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.json().actions, [{
+    pr: 7, action: 'needs-decision', reason: 'fix run limit reached (maxFixRounds 3), still open: a conflict with the base',
+    done: ['would comment on issue 5', 'would add label needs-decision'],
+  }]);
+});

@@ -1,6 +1,6 @@
 import { ghJson, ghText, fetchRunJson, fetchPrWithChecks, fetchPrComments, fetchIssue, postPrComment, postIssueComment } from './github.mjs';
 import { latestVerdict, revisionRounds } from './verdict.mjs';
-import { decideReady, readyReport, issueNumberFromBody } from './ready.mjs';
+import { decideReady, decideFixStart, readyReport, issueNumberFromBody } from './ready.mjs';
 import { formatMarker, defaultRun } from './marker.mjs';
 import { lockStatus } from './lock.mjs';
 import { isSampled } from './score.mjs';
@@ -43,20 +43,37 @@ function findingBlock(f, i) {
   return lines.join('\n');
 }
 
-// cap: { rounds, max } when the review loop went over maxFixRounds and that is why the owner is asked
-// (decideReady). The reviewer does not read the owner's reply, so the comment says what leaving a
-// finding leads to.
-export function blockedBody({ pr, findings, reason, cap = null, marker }) {
+// What the comment says first and last, by why the owner is asked. cap is null for a human decision,
+// { rounds, max } when the review loop went over maxFixRounds (decideReady), and { runs, max } when
+// the pull request has had that many fix runs (decideFixStart).
+function blockedFrame({ pr, cap }) {
   const sha7 = pr.headRefOid.slice(0, 7);
-  const headline = cap === null
-    ? `Review verdict on PR #${pr.number}: human decision needed at head \`${sha7}\`.`
-    : `Review verdict on PR #${pr.number}: revision needed again at head \`${sha7}\`. The review has asked for a revision on ${cap.rounds} heads of this pull request and \`maxFixRounds\` is ${cap.max}, so no fix run starts until you say so.`;
+  if (cap === null) {
+    return {
+      headline: `Review verdict on PR #${pr.number}: human decision needed at head \`${sha7}\`.`,
+      ask: `Reply here with your decision; a fix run on PR #${pr.number} then applies it. Nothing is changed until you do.`,
+    };
+  }
+  const reply = `Reply here with what the fix run should do; a fix run on PR #${pr.number} then applies it.`;
+  if ('runs' in cap) {
+    return {
+      headline: `No fix run starts on PR #${pr.number} at head \`${sha7}\` until you say so: ${cap.runs} have started and \`maxFixRounds\` is ${cap.max}.`,
+      ask: `${reply} To end this without a fix, merge or close the pull request yourself. Nothing is changed until you reply.`,
+    };
+  }
+  return {
+    headline: `Review verdict on PR #${pr.number}: revision needed again at head \`${sha7}\`. The review has asked for a revision on ${cap.rounds} heads of this pull request and \`maxFixRounds\` is ${cap.max}, so no fix run starts until you say so.`,
+    // The reviewer does not read the owner's reply, so the comment says what leaving a finding leads to.
+    ask: `${reply} A finding left as it is comes up again in the next review, so to end the loop without a fix, merge or close the pull request yourself. Nothing is changed until you reply.`,
+  };
+}
+
+export function blockedBody({ pr, findings, reason, cap = null, marker }) {
+  const { headline, ask } = blockedFrame({ pr, cap });
   const parts = [marker, '', headline, ''];
   if (findings.length) parts.push(findings.map(findingBlock).join('\n\n'), '');
   else parts.push(`Reason: ${reason}.`, '');
-  parts.push(cap === null
-    ? `Reply here with your decision; a fix run on PR #${pr.number} then applies it. Nothing is changed until you do.`
-    : `Reply here with what the fix run should do; a fix run on PR #${pr.number} then applies it. A finding left as it is comes up again in the next review, so to end the loop without a fix, merge or close the pull request yourself. Nothing is changed until you reply.`);
+  parts.push(ask);
   return parts.join('\n');
 }
 
@@ -103,11 +120,7 @@ export async function runReady({ repo, config, now = new Date(), dryRun = false,
           continue;
         }
       }
-      // A fix run that stopped to ask the owner has taken its label off and released the lock, and what it
-      // was started for is still there. The owner's reply starts the next one (lane.mjs), so none starts here.
-      if (decision.action === 'fix' && issueNumber !== null && linkedIssue().labels.includes('needs-decision')) {
-        decision = { ...decision, action: 'wait', reason: `the owner is asked on issue ${issueNumber} (needs-decision)` };
-      }
+      if (decision.action === 'fix' && issueNumber !== null) decision = decideFixStart({ decision, pr, issue: linkedIssue(), verdict, config });
       if (decision.removeReady) act('remove label ready', () => deps.removeLabel('pr', pr.number, 'ready'));
       if (decision.action === 'fix') {
         // The label says that a fix was asked for, and the fix run takes it off once it has started. It
