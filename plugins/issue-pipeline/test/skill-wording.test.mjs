@@ -141,7 +141,7 @@ test('fix mode merges its base through the merge commands, and aborts an open me
   assert.doesNotMatch(conflict, /`git (merge|commit)/, 'the commands do these');
   assert.match(conflict, /To stop while the merge is open[^\n]*first run `node "\$PIPELINE" fix-merge-abort`[^\n]*Then run the stop procedure/);
   // A refusal over markers is not hard rule 7's failed command.
-  assert.match(conflict, /conflict markers are left, that is no reason to stop/);
+  assert.match(conflict, /conflict markers are left,[^\n]*that is no reason to stop/);
   // The fixes are committed by then, so the stop procedure has to count commits as well.
   assert.match(read('SKILL.md'), /only if this run changed files outside `docs\/pipeline\/`, whether uncommitted or in commits since FIX_BASE/);
 });

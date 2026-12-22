@@ -75,8 +75,18 @@ test('fix-merge commits the fixes before it merges, so an aborted merge keeps th
 test('fix-merge with nothing to commit goes straight to the merge', () => {
   const root = setup();
   const before = sha(root);
-  assert.deepEqual(ok(start(root)), { committed: null, merging: true, conflicts: ['shared.txt'], unmarked: [] });
+  assert.deepEqual(ok(start(root)), { committed: null, added: [], merging: true, conflicts: ['shared.txt'], unmarked: [] });
   assert.equal(sha(root), before);
+});
+
+test('fix-merge names the new files it committed, and deleting one during the merge takes it out again', () => {
+  const root = setup();
+  writeFiles(root, { 'other.txt': 'fixed\n', 'test/new.test.txt': 'new\n', 'report.log': 'output\n', 'docs/pipeline/5/notes.md': 'new\n' });
+  assert.deepEqual(ok(start(root)).added, ['report.log', 'test/new.test.txt']);
+  rmSync(path.join(root, 'report.log'));
+  writeFiles(root, { 'shared.txt': 'both\n' });
+  ok(finish(root));
+  assert.deepEqual(git(root, ['ls-tree', '-r', '--name-only', 'HEAD', '--', 'report.log', 'test']).trim(), 'test/new.test.txt');
 });
 
 test('fix-merge leaves the pipeline files uncommitted, and an aborted merge keeps them too', () => {
@@ -103,7 +113,7 @@ test('fix-merge lists a conflict that has no markers to find it by', () => {
 test('fix-merge leaves a merge without conflicts open, so the checks run before it is committed', () => {
   const root = setup({ theirs: { 'other.txt': 'theirs\n' } });
   const before = sha(root);
-  assert.deepEqual(ok(start(root)), { committed: null, merging: true, conflicts: [], unmarked: [] });
+  assert.deepEqual(ok(start(root)), { committed: null, added: [], merging: true, conflicts: [], unmarked: [] });
   assert.deepEqual([sha(root), merging(root)], [before, true]);
   ok(finish(root));
   assert.equal(sha(root, 'HEAD^2'), sha(root, 'origin/main'));
@@ -112,7 +122,7 @@ test('fix-merge leaves a merge without conflicts open, so the checks run before 
 test('fix-merge has nothing to merge when the branch already holds its base', () => {
   const root = setup();
   git(root, ['merge', '-X', 'ours', '--no-edit', 'origin/main']);
-  assert.deepEqual(ok(start(root)), { committed: null, merging: false, conflicts: [], unmarked: [] });
+  assert.deepEqual(ok(start(root)), { committed: null, added: [], merging: false, conflicts: [], unmarked: [] });
 });
 
 test('fix-merge refuses while a merge is open, before it commits anything', () => {
@@ -130,7 +140,7 @@ test('fix-merge run again after its merge has nothing to merge and lists no conf
   ok(start(root));
   writeFiles(root, { 'shared.txt': 'both\n' });
   ok(finish(root));
-  assert.deepEqual(ok(start(root)), { committed: null, merging: false, conflicts: [], unmarked: [] });
+  assert.deepEqual(ok(start(root)), { committed: null, added: [], merging: false, conflicts: [], unmarked: [] });
 });
 
 test('fix-merge does what it says whatever the user configured for merges', () => {
@@ -213,6 +223,50 @@ test('the longer markers of a file both sides renamed are markers too', () => {
   assert.match(read(root, 'b.txt'), /^<{8} /m);
   assert.deepEqual([r.conflicts, r.unmarked], [['a.txt', 'b.txt', 'c.txt'], ['a.txt']]);
   assert.match(finish(root).stderr, /conflict markers left in b\.txt, c\.txt/);
+});
+
+test('fix-merge-commit reads the marker length a file sets with an attribute, shorter or longer', () => {
+  const files = { '.gitattributes': '*.md conflict-marker-size=3\n*.txt conflict-marker-size=12\n', 'a.md': 'start\n' };
+  const root = setup({ files, ours: { 'a.md': 'ours\n', 'shared.txt': 'ours\n' }, theirs: { 'a.md': 'theirs\n', 'shared.txt': 'theirs\n' } });
+  assert.deepEqual(ok(start(root)).unmarked, []);
+  assert.match(read(root, 'a.md'), /^<<< /m);
+  writeFiles(root, { 'shared.txt': 'A conflict starts with\n<<<<<<< HEAD\n' });
+  assert.match(finish(root).stderr, /conflict markers left in a\.md"/);
+  writeFiles(root, { 'a.md': 'both\n' });
+  assert.deepEqual(ok(finish(root)).resolved, ['a.md', 'shared.txt']);
+});
+
+test('fix-merge-commit takes a conflict whose folder the resolution turned into a file', () => {
+  const root = setup({ files: { 'lib/a.txt': 'start\n' }, ours: { 'lib/a.txt': 'ours\n' }, theirs: { 'lib/a.txt': 'theirs\n' } });
+  ok(start(root));
+  rmSync(path.join(root, 'lib'), { recursive: true });
+  writeFiles(root, { lib: 'both\n' });
+  git(root, ['add', '--', 'lib']);
+  assert.deepEqual(ok(finish(root)).resolved, ['lib/a.txt']);
+  assert.equal(git(root, ['show', 'HEAD:lib']), 'both\n');
+  assert.equal(status(root), '');
+});
+
+test('fix-merge-commit says how to choose the commit of a submodule that is not checked out', () => {
+  const root = setup();
+  const commits = [sha(root, 'HEAD~1'), sha(root), sha(root, 'origin/main')];
+  const link = (commit) => git(root, ['update-index', '--add', '--cacheinfo', `160000,${commit},vendor/sub`]);
+  const record = (commit) => { link(commit); git(root, ['commit', '-m', 'move the submodule']); };
+  git(root, ['switch', '--detach', 'HEAD~1']);
+  record(commits[0]);
+  const from = sha(root);
+  record(commits[1]);
+  const theirs = sha(root);
+  git(root, ['switch', '-C', BRANCH, from]);
+  record(commits[2]);
+  git(root, ['push', '--force', 'origin', `${theirs}:main`]);
+  git(root, ['fetch', 'origin']);
+  assert.deepEqual(ok(start(root)).unmarked, ['vendor/sub']);
+  assert.match(finish(root).stderr, /vendor\/sub is a submodule that is not checked out.*git update-index --cacheinfo 160000,<commit>,vendor\/sub/);
+  assert.equal(merging(root), true);
+  link(commits[1]);
+  assert.deepEqual(ok(finish(root)).resolved, ['vendor/sub']);
+  assert.match(git(root, ['ls-tree', 'HEAD', 'vendor/sub']), new RegExp(commits[1]));
 });
 
 test('fix-merge-commit takes the last edit of a file that was staged before it', () => {

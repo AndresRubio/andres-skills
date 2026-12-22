@@ -696,7 +696,9 @@ Where it stands: issue 48 and pull request 49 are closed and their branch is del
 
 Built on the branch `feat/fix-merge-command` on 2026-12-22. The git steps of fix mode's conflict were prose that the session typed one by one, and two of the 0.3.11 corrections were about them. They are now three commands: `fix-merge` commits the run's earlier fixes and opens the merge, `fix-merge-commit` commits it, and `fix-merge-abort` drops it before a stop. The session still resolves the conflict and runs the checks in between. The conflict runs recorded above followed the prose.
 
-Not yet run in Actions. The trial, at the owner's word after the merge: a pipeline pull request that conflicts with `main`, as in the 0.3.14 trial. The session log has to show `fix-merge` and `fix-merge-commit`, with no `git merge` or `git commit` typed by hand for the merge. Both sandboxes pin the 0.3.14 tag, so the private one first has to move to this version. A conflict whose right resolution isn't clear, which is the case that runs `fix-merge-abort`, is worth a second pull request.
+The version also carries the fix run limit (pull request 41). A pull request that has had `maxFixRounds` fix runs and still has red CI or a conflict used to get one more paid session, which refused to work. `pipeline-ready` now makes that count itself and asks the owner on the issue, after any review still running on that head has ended (`2026-12-22-fix-run-limit-amendment.md`).
+
+Not yet run in Actions. The trial, at the owner's word after the merge: a pipeline pull request that conflicts with `main`, as in the 0.3.14 trial. The session log has to show `fix-merge` and `fix-merge-commit`, with no `git merge` or `git commit` typed by hand for the merge. Both sandboxes pin the 0.3.14 tag, so the private one first has to move to this version. A conflict whose right resolution isn't clear, which is the case that runs `fix-merge-abort`, is worth a second pull request. For the limit, set `"maxFixRounds": 1` and open a pull request whose CI stays red after its first fix run: the next pass has to end in `needs-decision` with no `pipeline-ship` run.
 
 ## Conventions this work followed
 
