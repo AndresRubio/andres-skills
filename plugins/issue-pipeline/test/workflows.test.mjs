@@ -390,7 +390,8 @@ test('pipeline-ship gives fix mode the workflow token for its checks read: check
 // The lines of a workflow's pull_request and pull_request_target triggers, comments left out, whichever
 // way YAML lists their types. Empty when it has neither; it throws when `on:` is not a block of events.
 function pullRequestTrigger(workflow) {
-  const on = find(workflow, /^on:[ \t]*\n((?:(?:[ \t].*)?\n)+)/m);
+  const on = workflow.match(/^on:[ \t]*\n((?:(?:[ \t].*)?\n)+)/m)?.[1];
+  assert.ok(on, 'the workflow has no `on:` block');
   const lines = on.split('\n').map((line) => line.replace(/(^|\s)#.*$/, '')).filter((line) => line.trim());
   let inside = false;
   return lines.filter((line) => {
