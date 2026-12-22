@@ -168,7 +168,7 @@ The same labels exist in both trackers.
 | `needs-decision` | Pipeline | Stopped, waiting for you (questions or a blocker are in the comments) |
 | `pipeline-working` | Pipeline | Lock, held by one run |
 | `ready` | `pipeline-ready` (PRs only) | Green CI, accepted review verdict, branch up to date, no conflict. Yours to merge. Removed again if the base moves (§7.1) |
-| `pipeline-fix` | `pipeline-ready` (PRs only) | Asks for a fix run: conflict, red CI, or a "revision needed" verdict |
+| `pipeline-fix` | `pipeline-ready` (PRs only) | A fix run was asked for: conflict, red CI, or a "revision needed" verdict. It marks the request and starts nothing itself (§7.1) |
 
 `ship-it` was retired on 2026-10-07 together with the merge gate (D5, D17). A repo that still carries the label can keep it; nothing reads it.
 
@@ -326,7 +326,7 @@ Rules:
 | Lane | Phase | Started by | Picks up | Runs as |
 |---|---|---|---|---|
 | Manual | 1 | You type `/ship …` | Whatever you pass | You, in a worktree outside the repo |
-| GitHub | 2a | `issues: labeled` (`pipeline`, `pipeline-go`); `issue_comment` on `needs-decision` issues; `pull_request: labeled pipeline-fix` (fix mode, skipped for PRs labelled `needs-local`). **2b:** a sweep every 30 minutes and after each merge you make (`pull_request: closed` with `merged`), for waiting and deferred issues (§8.1) | One issue per run; one run per issue at a time | `claude[bot]` (Claude GitHub App) on `CLAUDE_CODE_OAUTH_TOKEN` |
+| GitHub | 2a | `issues: labeled` (`pipeline`, `pipeline-go`); `issue_comment` on `needs-decision` issues; `workflow_dispatch` with a pull request number from `pipeline-ready` (fix mode, skipped for PRs labelled `needs-local`). **2b:** a sweep every 30 minutes and after each merge you make (`pull_request: closed` with `merged`), for waiting and deferred issues (§8.1) | One issue per run; one run per issue at a time | `claude[bot]` (Claude GitHub App) on `CLAUDE_CODE_OAUTH_TOKEN` |
 | GitHub via Modal (optional) | 2 | A GitHub webhook to a Modal web endpoint, plus a scheduled sweep as a backstop | Same as the GitHub lane: one issue per sandbox | The token the orchestrator mints (§6.2) |
 | Linear | 3 | Routine hourly during weekday working hours (exact cron set in Phase 3) | The oldest eligible issue, one per run | You (Routines act as your account) |
 | Local | 3 | Desktop scheduled task every 15 min, one per repo (Mac awake, app open) | `pipeline` + `needs-local` issues from the repo's tracker, and PRs labelled both `needs-local` and `pipeline-fix`; one per run | You, sandboxed |
@@ -357,7 +357,7 @@ An issue is eligible when all of these hold:
 - Installed in every opted-in repo, including Linear-tracked ones, because it also handles fix runs for any `pipeline/*` PR, whichever lane opened it.
 
 **GitHub via Modal (optional runner, `runners/modal/`):**
-- A small Modal app. Its web endpoint receives the same GitHub events as `pipeline-ship.yml`, applies the same trusted-author guards, and starts one Sandbox per issue (or per `pipeline-fix` PR). A scheduled function re-checks eligibility as a backstop. A repo uses either this runner or `pipeline-ship.yml`, never both.
+- A small Modal app. Its web endpoint receives the same GitHub events as `pipeline-ship.yml`, applies the same trusted-author guards, and starts one Sandbox per issue (or per PR that needs a fix run). A scheduled function re-checks eligibility as a backstop. A repo uses either this runner or `pipeline-ship.yml`, never both.
 - The image holds Node, `git`, `gh`, Chrome and the plugin at a pinned tag. It runs as a non-root user. Filesystem snapshots keep the target repo's dependencies warm.
 - The run: clone the repo, then `claude -p "/issue-pipeline:ship #N --mode auto"` with `CI=true` (stage 1 works in place) and `ISSUE_PIPELINE_LANE=github`.
 - Isolation: gVisor. Egress is limited with `outbound_domain_allowlist` to the Anthropic API, GitHub and the package registry (§12, Q11). Inside that boundary the run may use `--dangerously-skip-permissions`, which Claude Code's docs endorse only inside a container or VM. The same deny rules as the Actions lane still apply as `--disallowedTools`.
@@ -429,7 +429,7 @@ flowchart LR
     CR --> PRD
     PRD -->|"green, accepted, current, no conflict"| READY["label ready + ready report"]
     PRD -->|"behind base"| UPD["update branch, checks re-run"]
-    PRD -->|"red CI, conflict, or verdict: revision needed"| FIX["label pipeline-fix"]
+    PRD -->|"red CI, conflict, or verdict: revision needed"| FIX["dispatch a fix run, label pipeline-fix"]
     PRD -->|"verdict: human decision needed, or revision needed past maxFixRounds"| ND["needs-decision on the issue"]
     READY --> YOU["You merge in GitHub"]
 ```
@@ -452,18 +452,25 @@ for each open non-draft PR with head pipeline/* from this repo, oldest first:
         else if more than maxFixRounds heads of this PR have a "revision needed" verdict:
             label needs-decision on the issue once per head SHA; copy the Critical and Important findings there; continue
         else:
-            label pipeline-fix once per head SHA; continue
+            start a fix run once per head SHA; continue
     if any of ciChecks concluded failure on head SHA:
-        label pipeline-fix once per head SHA; continue
+        start a fix run once per head SHA; continue
     if head is behind base and GitHub calls it mergeable:
         remove label ready if present; update branch; continue    # checks re-run, workflow fires again
+    if not mergeable (conflict) and no required check is still pending:   # one missing or skipped never comes, see below
+        remove label ready if present; start a fix run; continue
     if any required conclusion != success on head SHA: continue   # pending or skipped counts as not success
-    if not mergeable (conflict):
-        remove label ready if present; label pipeline-fix; continue
     if PR has label ready: continue                                 # already reported for this head SHA
     label ready; post `ready` report on the PR and on the issue; stop   # one per invocation
 on pull_request closed with merged == true (Phase 2b): dispatch the sweep (§8.1)
+
+start a fix run =
+    if the linked issue has needs-decision: continue              # the owner's reply starts it
+    label pipeline-fix; dispatch pipeline-ship with the PR number # needs-local: only the label
+    if the dispatch fails: remove the label, so that the next pass tries again
 ```
+
+Revised 2026-12-22 (version 0.3.14): how a fix run starts. The `pipeline-fix` label used to start it through a `pull_request: labeled` trigger. GitHub starts no `pull_request` workflow while the branch conflicts with its base, so a conflict got the label and never a run (pull request 35 of the private sandbox, 2026-12-21), and a pull request opened with a conflict waited for a review that never came. The same trigger also took the workflow file from an old merge commit after a change to `pipeline-ship.yml`. A dispatch depends on none of that. A fix run that stops to ask the owner is not started again until the owner replies: it has taken the label off and the conflict is still there, so the next pass would otherwise pay for the same question again. The label stays as the mark that a fix was asked for, and `pipeline-ship` no longer runs on any pull request event, so `restrict_untrusted_prs` is back at its default there.
 
 Revised 2026-12-18 (version 0.3.12): the round cap. Until then every "revision needed" verdict got the `pipeline-fix` label, and the only bound was a count the fix session made after it had started. The gate now counts the rounds from the verdict comments it already reads, so the loop between the reviewer and the fix run ends before another run is paid for. Red CI and conflicts are not rounds; fix mode's count bounds them (`2026-12-18-review-round-cap-amendment.md`).
 
@@ -515,7 +522,7 @@ It is a seatbelt, not a boundary. Commands written to a file and then run get pa
 - **Workflows:** automatic lanes can't modify workflow files. This matters because a same-repo PR runs its own branch's workflow definitions, with secrets, before any gate.
 - **Secrets:**
   - `CLAUDE_CODE_OAUTH_TOKEN` (a one-year subscription token) exists only in the four workflows that run a session: `pipeline-ship.yml`, `pipeline-review.yml`, `pipeline-score.yml` and `pipeline-postmerge.yml`.
-  - `pipeline-ready.yml` has `contents: write` (branch updates), `pull-requests: write` and `issues: write` (labels and comments), `actions: write` (the dispatches of the sweep, the scoring and the post-merge review), and `checks: read` and `statuses: read` (the checks of a pull request). Every call uses `PIPELINE_TOKEN` (falling back to the default token) except the one read of a pull request with its checks, which uses the workflow's own token. No merge token exists until a repo opts into Phase 4 auto-merge (D5).
+  - `pipeline-ready.yml` has `contents: write` (branch updates), `pull-requests: write` and `issues: write` (labels and comments), `actions: write` (the dispatches of the fix runs, the sweep, the scoring and the post-merge review), and `checks: read` and `statuses: read` (the checks of a pull request). Every call uses `PIPELINE_TOKEN` (falling back to the default token) except the one read of a pull request with its checks, which uses the workflow's own token. No merge token exists until a repo opts into Phase 4 auto-merge (D5).
   - Modal runner: `CLAUDE_CODE_OAUTH_TOKEN` and the GitHub token are Modal Secrets passed to each Sandbox. Unlike Anthropic's cloud sessions, which keep the GitHub token outside the sandbox behind a proxy, the agent can read them. The orchestrator therefore mints a short-lived GitHub App installation token per run, scoped to the one repo with contents, issues and pull-request write (§12, Q12). If the app's bot is the author, its login is added to `PIPELINE_BOTS`. Since 0.3.9 that login can also author sub-issues that run, under the rule in `2026-11-15-split-sub-issue-trust-amendment.md`.
   - Jobs get minimal permissions, turn caps and timeouts.
   - Never set `allowed_non_write_users`.

@@ -19,14 +19,16 @@ test('checkState reads check runs and status contexts by name', () => {
   assert.equal(checkState(rollup, 'test'), 'success');
   assert.equal(checkState(rollup, 'lint'), 'failure');
   assert.equal(checkState(rollup, 'build'), 'pending');
-  assert.equal(checkState(rollup, 'e2e'), 'pending');
+  assert.equal(checkState(rollup, 'e2e'), 'skipped');
   assert.equal(checkState(rollup, 'ci/other'), 'failure');
   assert.equal(checkState([ctx('ci/github', 'SUCCESS')], 'ci/github'), 'success');
   assert.equal(checkState([ctx('ci/pending', 'PENDING')], 'ci/pending'), 'pending');
   assert.equal(checkState(rollup, 'nope'), 'missing');
   assert.equal(checkState([run('test', 'TIMED_OUT')], 'test'), 'failure');
   assert.equal(checkState([run('test', 'CANCELLED')], 'test'), 'failure');
-  assert.equal(checkState([run('test', 'NEUTRAL')], 'test'), 'pending');
+  assert.equal(checkState([run('test', 'NEUTRAL')], 'test'), 'skipped');
+  assert.equal(checkState([run('test', 'SKIPPED'), run('test', null, 'IN_PROGRESS')], 'test'), 'pending');
+  assert.equal(checkState([run('test', 'SKIPPED'), run('test', 'SUCCESS')], 'test'), 'skipped');
 });
 
 test('decideReady skips drafts, forks and non-pipeline branches', () => {
@@ -196,6 +198,16 @@ test('a branch behind its base takes it in before its checks are waited for', ()
   const conflicting = pr({ mergeable: 'CONFLICTING', mergeStateStatus: 'BEHIND' });
   assert.equal(decideReady({ pr: { ...conflicting, statusCheckRollup: reviewing }, config, verdict: null }).action, 'wait');
   assert.deepEqual(decideReady({ pr: conflicting, config, verdict: accepted }), { action: 'fix', reason: 'conflict' });
+  // GitHub starts no pull_request workflow while the branch conflicts, so a check that is missing then
+  // never comes: a PR opened with a conflict would wait for its review for ever.
+  const neverReviewed = [run('test', 'SUCCESS')];
+  assert.deepEqual(decideReady({ pr: { ...conflicting, statusCheckRollup: neverReviewed }, config, verdict: null }), { action: 'fix', reason: 'conflict' });
+  assert.deepEqual(decideReady({ pr: { ...conflicting, statusCheckRollup: [], labels: ['ready'] }, config, verdict: null }), { action: 'fix', reason: 'conflict', removeReady: true });
+  assert.equal(decideReady({ pr: { ...conflicting, statusCheckRollup: [run('test', null, 'IN_PROGRESS')] }, config, verdict: null }).action, 'wait');
+  // So does one that was skipped, as the review of a draft is. Without a conflict it is still waited for.
+  const skippedReview = [run('test', 'SUCCESS'), run('pipeline-review', 'SKIPPED')];
+  assert.deepEqual(decideReady({ pr: { ...conflicting, statusCheckRollup: skippedReview }, config, verdict: null }), { action: 'fix', reason: 'conflict' });
+  assert.equal(decideReady({ pr: pr({ statusCheckRollup: skippedReview }), config, verdict: null }).action, 'wait');
   // And a merge state GitHub has not computed yet is still not acted on.
   assert.equal(decideReady({ pr: pr({ mergeable: 'UNKNOWN', mergeStateStatus: 'BEHIND', statusCheckRollup: reviewing }), config, verdict: null }).action, 'wait');
 });

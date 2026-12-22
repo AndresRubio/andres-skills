@@ -41,11 +41,11 @@ jobs:
         env:
           PIPELINE_TOKEN_SET: ${{ secrets.PIPELINE_TOKEN != '' }}
         run: |
-          if [ "$PIPELINE_TOKEN_SET" != "true" ]; then echo "::warning::PIPELINE_TOKEN is not set; fix requests and branch updates will not trigger workflows"; fi
+          if [ "$PIPELINE_TOKEN_SET" != "true" ]; then echo "::warning::PIPELINE_TOKEN is not set; branch updates will not trigger workflows"; fi
       - name: Decide and act
         env:
-          # Required for the fix lane and branch updates: a fine-grained PAT for the repo owner (contents, issues,
-          # pull-requests and actions write). Events made with the default token start no workflows; the fallback only labels and comments.
+          # Required for branch updates: a fine-grained PAT for the repo owner (contents, issues,
+          # pull-requests and actions write). With the default token a branch update starts no workflows, while a dispatch still does.
           GH_TOKEN: ${{ secrets.PIPELINE_TOKEN || github.token }}
           # PIPELINE_TOKEN is a fine-grained token, and those have no Checks permission. So the read of a pull request
           # with its checks uses this workflow's own token, with the checks and statuses read permissions above.

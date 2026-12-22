@@ -5,13 +5,17 @@ on:
     types: [labeled]
   issue_comment:
     types: [created]
-  pull_request:
-    types: [labeled]
+  # pipeline-ready dispatches both kinds. A pull_request trigger would not do for a fix run: GitHub
+  # starts none while the branch conflicts with its base.
   workflow_dispatch:
     inputs:
       issue:
-        description: Issue number to run (the sweep in pipeline-ready dispatches this)
-        required: true
+        description: Issue number to run
+        required: false
+        type: string
+      pr:
+        description: Or the number of a pipeline pull request to fix
+        required: false
         type: string
 
 permissions:
@@ -109,15 +113,9 @@ jobs:
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # claude-code-action takes a comma-separated list. A sweep dispatch made with the default
-          # github.token runs as github-actions[bot], which the action refuses unless it is listed.
+          # claude-code-action takes a comma-separated list. A dispatch from pipeline-ready made with the
+          # default github.token runs as github-actions[bot], which the action refuses unless it is listed.
           allowed_bots: "claude[bot],github-actions[bot]"
-          # The action denies node, npm and shells on a pull request whose author has no write access,
-          # and it counts every bot as one. A fix run started by the pipeline-fix label is a pull
-          # request event on a pull request a bot opened, so with the default on it cannot call the
-          # pipeline CLI. It is off here because the router lets through only a pipeline/* branch of
-          # this repository. Do not route other pull requests to this job while this stays off.
-          restrict_untrusted_prs: "false"
           prompt: ${{ needs.route.outputs.prompt }}
           # The agent loads the pinned clones above, so its skills, stages and hooks match the CLI it calls.
           # Keep the = in --plugin-dir=<path>: the action keeps only the last of a flag repeated with a space.

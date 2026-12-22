@@ -62,7 +62,6 @@ test('pipeline-ship: routes with lane-target, runs the action only when run is t
   const t = rendered('pipeline-ship.yml');
   assert.match(t, /issues:\n\s+types: \[labeled\]/);
   assert.match(t, /issue_comment:\n\s+types: \[created\]/);
-  assert.match(t, /pull_request:\n\s+types: \[labeled\]/);
   assert.match(t, /pipeline\.mjs" lane-target --event-file "\$GITHUB_EVENT_PATH" --event-name "\$\{\{ github\.event_name \}\}" --repo/);
   assert.match(t, /if: needs\.route\.outputs\.run == 'true'/);
   assert.match(t, /prompt: \$\{\{ needs\.route\.outputs\.prompt \}\}/);
@@ -95,7 +94,7 @@ test('ship and review jobs set origin/HEAD right after the target-repo checkout 
 
 test('pipeline-ready warns when PIPELINE_TOKEN is missing, before deciding, and still falls back to the default token', () => {
   const t = rendered('pipeline-ready.yml');
-  const warn = t.indexOf('PIPELINE_TOKEN is not set; fix requests and branch updates will not trigger workflows');
+  const warn = t.indexOf('PIPELINE_TOKEN is not set; branch updates will not trigger workflows');
   assert.ok(warn > 0, 'missing warning');
   assert.ok(warn < t.indexOf('name: Decide and act'), 'the warning must come before Decide and act');
   // The secrets context is not available in a step-level if:, so the check runs in the shell.
@@ -170,9 +169,10 @@ test('the agent lanes and the post-merge review run at --effort high, never max 
   }
 });
 
-test('pipeline-ship: a workflow_dispatch with an issue input is routed like the other events', () => {
+test('pipeline-ship: a dispatch names an issue or a pull request, and nothing starts it from a pull request event', () => {
   const t = rendered('pipeline-ship.yml');
-  assert.match(t, /^  workflow_dispatch:\n    inputs:\n      issue:\n[\s\S]*?required: true\n\s+type: string/m);
+  assert.match(t, /^  workflow_dispatch:\n    inputs:\n      issue:\n        description: .*\n        required: false\n        type: string\n      pr:\n        description: .*\n        required: false\n        type: string\n/m);
+  assert.doesNotMatch(t, /^  pull_request/m);
 });
 
 test('pipeline-ready: the sweep runs on schedule, by hand and on a merged pipeline/* PR, and may dispatch workflows', () => {
@@ -302,7 +302,7 @@ test('every Claude step runs with background tasks off, so the session cannot en
   }
 });
 
-test('the review and the fix run may run the code of a pipeline pull request, and only of one', () => {
+test('the review may run the code of a pipeline pull request, and only of one', () => {
   // Since 2026-11-12 claude-code-action denies node, npm, shells and other commands that run code
   // from the checkout on a pull request whose author has no write access, and it counts every bot
   // as such an author. The pipeline's pull requests are opened by a bot, so with the default on
@@ -318,16 +318,13 @@ test('the review and the fix run may run the code of a pipeline pull request, an
   // And the only trigger is pull_request, which runs a fork's pull request without this repository's secrets.
   const triggers = (text) => text.slice(text.indexOf('\non:\n'), text.indexOf('\npermissions:'));
   assert.equal(triggers(review), '\non:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n');
-  // The only pull request event the router lets through to the ship job is a pipeline-fix label on
-  // a pipeline/* branch of this repository (lane.test.mjs), and the job runs on the router's word alone.
+  // The ship job runs on the router's word alone, and the router checks the pull request a fix run is
+  // for (lane.test.mjs).
   const ship = rendered('pipeline-ship.yml');
-  assert.match(withBlock('pipeline-ship.yml'), /^          restrict_untrusted_prs: "false"$/m);
   assert.match(ship, /^  ship:\n    needs: route\n    if: needs\.route\.outputs\.run == 'true'$/m);
-  assert.match(triggers(ship), /^  pull_request:\n    types: \[labeled\]$/m);
-  assert.doesNotMatch(triggers(ship), /pull_request_target|workflow_run/);
-  // Scoring and the post-merge review are dispatched by hand or by pipeline-ready, never by a pull
-  // request event, so there is nothing to turn off.
-  for (const name of ['pipeline-score.yml', 'pipeline-postmerge.yml']) {
+  assert.doesNotMatch(triggers(ship), /^  (pull_request|workflow_run)/m);
+  // No pull request event starts the other three, so there is nothing to turn off.
+  for (const name of ['pipeline-ship.yml', 'pipeline-score.yml', 'pipeline-postmerge.yml']) {
     assert.doesNotMatch(rendered(name), /restrict_untrusted_prs/, name);
     assert.doesNotMatch(rendered(name), /^  pull_request/m, name);
   }
