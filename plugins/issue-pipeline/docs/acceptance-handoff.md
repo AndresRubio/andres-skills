@@ -666,7 +666,31 @@ What changed:
 
 A pull request that got the label from an older version and no run stays stuck after the upgrade. Take the label off and the next pass starts the run. It can still happen once after the upgrade, when a `pull_request` event runs the old `pipeline-ready.yml` from a merge commit GitHub has not rebuilt.
 
-Not yet run in Actions: a fix run started by the dispatch. The trial, at the owner's word after the merge, on the private sandbox: regenerate the workflows, make one pipeline pull request conflict with `main`, and see the next `pipeline-ready` pass start one fix run, the fix run push a merge, and the pull request become `ready`. Read `mergeable` right after the fix run's push, to see whether GitHub still says `CONFLICTING` for a moment. Then the same for a `revision-needed` verdict, which used to start through the label.
+It was merged as `842e207` (pull request 36). The tag `issue-pipeline--v0.3.14` waits for the owner's word.
+
+## The 0.3.14 trial on the private sandbox, 2026-12-22
+
+At the owner's word in the session, the private sandbox moved to the regenerated workflows on `main`, pinned to `main` of andres-skills (pull request 47). The trial ran on a throwaway copy of pull request 35: issue 48 and pull request 49, made from `35060b7`, the head that conflicted with `main` the day before, with the records in `docs/pipeline/` renamed to the new issue. A copy kept the lock, the count of fix runs and the comments away from issue 15, which had used two of its three fix runs.
+
+| What was checked | Run | Result |
+|---|---|---|
+| Pull request 49 opened with a conflict | none | GitHub started no workflow for it, so it had no checks at all |
+| The next pass | 51127215222 | "conflict": label added, fix run dispatched |
+| A pass while that run was queued | 51127341240 | saw the label and started nothing |
+| The fix run for the conflict | 51127304785 | merged `main`, kept both sides' tests, pushed; 1.08 dollars, under 4 minutes |
+| A pass during it | 51127775280 | waited for the lock |
+| `mergeable` after its push | | `UNKNOWN`, then `MERGEABLE`; never `CONFLICTING` |
+| The review of the new head | 51128090985 | `accepted`, 1.36 dollars |
+| The pass after it | 51128662479 | `ready` |
+| A `revision-needed` verdict on that head, posted by hand with one real finding | 51128848067, a pass started by hand | `ready` came off, label added, fix run dispatched |
+| The fix run for the finding | 51128905861 | added the one missing test and changed no source file, 0.83 dollars |
+| Its review, and the pass after it | 51129616592, 51130161107 | `accepted`, 1.41 dollars, then `ready` |
+
+The trial cost 4.70 dollars, with two score runs of about a cent each. Moving the sandbox's `main` also made the pipeline update pull request 35 and review it again, for 1.68 dollars. Every change to `main` costs that while a pull request is `ready`, so move the pin after such a pull request is merged when there is a choice.
+
+Only the tests cover these: the wait while the linked issue has `needs-decision`, a dispatch that fails, a conflict with a skipped review, and a dispatch made with the default token instead of `PIPELINE_TOKEN`.
+
+Where it stands: issue 48 and pull request 49 are closed and their branch is deleted. The private sandbox pins `main` of andres-skills until 0.3.14 is tagged. The public sandbox still pins 0.3.13. Private pull request 35 is `ready` at `5cbe64a` and waits for the owner's merge.
 
 ## Conventions this work followed
 
