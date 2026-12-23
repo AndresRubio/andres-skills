@@ -160,41 +160,49 @@ function buildArgs(spec) {
   ];
 }
 
+const brokenOff = (error, costUsd = 0) => ({ ok: false, output: undefined, costUsd, error, brokeOff: true });
+
 // Runs one headless `claude -p` call, with the prompt on stdin. Never rejects except with
 // Stopped: any other failure resolves { ok: false, error }, and costUsd is whatever the call
 // reported (0 if nothing). claude leads its own process group. On a timeout the whole group is
-// killed, and since the call reported nothing, it counts at its role's spending cap.
+// killed, and since the call reported nothing, it counts at its role's spending cap. `brokeOff` is
+// true when that failure says nothing about the task the agent was given: claude never ran or
+// crashed, the call timed out, or the API failed. It is false when the agent's own work ended the
+// call: its spending cap, a prompt that grew too long, or no answer in the shape the schema asks for.
 export async function callAgent(role, vars, { cwd, timeoutMs = CALL_TIMEOUT_MS }) {
   const spec = ROLES[role];
-  if (!spec) return { ok: false, output: undefined, costUsd: 0, error: `unknown role ${role}` };
+  if (!spec) return brokenOff(`unknown role ${role}`);
   let prompt;
   try {
     prompt = renderPrompt(role, vars);
   } catch (err) {
-    return { ok: false, output: undefined, costUsd: 0, error: err.message };
+    return brokenOff(err.message);
   }
   let env;
   try {
     env = agentEnv(cwd);
   } catch (err) {
-    return { ok: false, output: undefined, costUsd: 0, error: `could not read the repo's remotes to keep the agent off them: ${err.message}` };
+    return brokenOff(`could not read the repo's remotes to keep the agent off them: ${err.message}`);
   }
   const res = await runAsync('claude', buildArgs(spec), { cwd, timeoutMs, input: prompt, env });
-  if (res.timedOut) return { ok: false, output: undefined, costUsd: spec.budgetUsd, error: `claude call timed out after ${minutes(timeoutMs)}` };
-  if (res.error) return { ok: false, output: undefined, costUsd: 0, error: `could not run claude: ${res.error.message}` };
+  if (res.timedOut) return brokenOff(`claude call timed out after ${minutes(timeoutMs)}`, spec.budgetUsd);
+  if (res.error) return brokenOff(`could not run claude: ${res.error.message}`);
   let result;
   try {
     result = JSON.parse(res.stdout);
   } catch {
-    return { ok: false, output: undefined, costUsd: 0, error: `claude printed non-JSON output (exit ${res.status}): ${(res.stderr || res.stdout).trim().slice(0, 500)}` };
+    return brokenOff(`claude printed non-JSON output (exit ${res.status}): ${(res.stderr || res.stdout).trim().slice(0, 500)}`);
   }
   const costUsd = typeof result.total_cost_usd === 'number' ? result.total_cost_usd : 0;
   if (result.is_error) {
     const detail = Array.isArray(result.errors) && result.errors.length ? result.errors.join('; ') : result.result;
-    return { ok: false, output: undefined, costUsd, error: `${result.subtype ?? 'error'}: ${detail ?? ''}`.trim() };
+    // An API error comes with the subtype `success`, which would only confuse the reason.
+    const kind = result.subtype === 'success' ? undefined : result.subtype;
+    const error = [kind, detail].filter(Boolean).join(': ') || 'claude reported an error with no detail';
+    return { ok: false, output: undefined, costUsd, error, brokeOff: result.terminal_reason === 'api_error' };
   }
   if (result.structured_output === undefined || result.structured_output === null) {
-    return { ok: false, output: undefined, costUsd, error: 'claude result had no structured_output' };
+    return { ok: false, output: undefined, costUsd, error: 'claude result had no structured_output', brokeOff: false };
   }
   return { ok: true, output: result.structured_output, costUsd };
 }

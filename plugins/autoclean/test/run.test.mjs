@@ -206,6 +206,20 @@ test('a reviewer call that fails abandons the run and records nothing for the co
   assert.deepEqual(autocleanBranches(repo), []);
 });
 
+test('an API outage records no candidate, so the next run tries them all again', async () => {
+  const repo = tempRepo(files(), { remote: true });
+  const down = { apiError: 'API Error: Overloaded' };
+  onPath({ script: { cleaner: [down, down] } });
+  const outage = await runRepo(repo, { date: DATE });
+  assert.equal(outage.status, 'abandoned');
+  assert.deepEqual(outage.recorded.map((r) => [r.candidate.key, r.outcome]), [[KEY_ONE, 'dropped'], [KEY_TWO, 'dropped']]);
+  assert.deepEqual(loadState(path.basename(repo)).recorded, {});
+  onPath();
+  const next = await runRepo(repo, { date: DATE });
+  assert.equal(next.status, 'pr');
+  assert.deepEqual(next.kept.map((k) => k.candidate.key), [KEY_ONE, KEY_TWO]);
+});
+
 test('a cleaner that removes nothing usable abandons the run with no removal survived', async () => {
   const repo = tempRepo(files(), { remote: true });
   const fail = { output: REMOVED, edits: [{ file: 'app.py', from: 'def used', to: 'def gone' }] };

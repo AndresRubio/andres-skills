@@ -237,6 +237,7 @@ async function steps({ dir, date, budget, log, run }) {
     budget,
     log,
     onRecord: ({ candidate, outcome, reason }) => record(candidate, outcome, reason),
+    onDrop: ({ candidate, reason }) => drop(candidate, reason),
   });
   if (loop.commits.length === 0) {
     return { status: 'abandoned', reason: loop.stoppedForBudget ? 'the budget ran out before any removal' : 'no removal survived' };

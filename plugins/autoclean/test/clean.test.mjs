@@ -73,7 +73,7 @@ function workRepo(files) {
   return dir;
 }
 
-const run = (dir, { candidates, check = PASS, find, budget = { spent: 0, limit: 100 }, testPaths = DEFAULT_TEST_PATHS }) => {
+const run = (dir, { candidates, check = PASS, find, budget = { spent: 0, limit: 100 }, testPaths = DEFAULT_TEST_PATHS, onDrop }) => {
   const lines = [];
   const promise = removeCandidates({
     dir,
@@ -83,6 +83,7 @@ const run = (dir, { candidates, check = PASS, find, budget = { spent: 0, limit: 
     findCandidates: find ?? finder(candidates, []),
     budget,
     log: (line) => lines.push(line),
+    onDrop,
   });
   return promise.then((result) => ({ ...result, lines, budget }));
 };
@@ -186,7 +187,7 @@ test('a cleaner that only adds a new file is failed-agent, and the new file is n
   assert.equal(head(dir), before);
 });
 
-test('a failed cleaner call is failed-agent, and the cost it reported still counts', async () => {
+test('a cleaner call that hits its spending cap is failed-agent, and its cost still counts', async () => {
   const dir = workRepo(FILES);
   withFake({ cleaner: [{ error: 'Reached max budget', cost: 0.8 }] });
   const res = await run(dir, { candidates: [cand('foo')], budget: { spent: 1, limit: 100 } });
@@ -194,6 +195,48 @@ test('a failed cleaner call is failed-agent, and the cost it reported still coun
   assert.match(res.recorded[0].reason, /Reached max budget/);
   assert.equal(res.budget.spent, 1.8);
   assert.equal(git(dir, 'status', '--porcelain'), '');
+});
+
+test('a cleaner call the API broke off is dropped, not recorded, and the loop goes on', async () => {
+  const dir = workRepo(FILES);
+  withFake({ cleaner: [{ apiError: 'API Error: Overloaded', cost: 0.2, edits: [REMOVE_FOO] }, { output: { action: 'skipped', reason: 'used elsewhere' } }] });
+  const dropped = [];
+  const res = await run(dir, { candidates: [cand('foo'), cand('bar')], onDrop: (d) => dropped.push([d.candidate.name, d.reason]) });
+  assert.equal(dropped.length, 1);
+  assert.equal(dropped[0][0], 'foo');
+  assert.match(dropped[0][1], /^cleaner call failed: .*Overloaded/);
+  assert.deepEqual(res.recorded.map((r) => [r.candidate.name, r.outcome]), [['bar', 'skipped']]);
+  assert.equal(res.budget.spent, 0.2);
+  assert.equal(read(dir, 'src/a.py'), FILES['src/a.py']);
+});
+
+test('a cleaner whose prompt grew too long is failed-agent, since the next run would end the same way', async () => {
+  const dir = workRepo(FILES);
+  withFake({ cleaner: [{ apiError: 'Prompt is too long', terminalReason: 'prompt_too_long' }] });
+  const res = await run(dir, { candidates: [cand('foo')] });
+  assert.deepEqual(res.recorded.map((r) => [r.outcome, r.reason]), [['failed-agent', 'cleaner call failed: Prompt is too long']]);
+});
+
+test('a check still red after a fixer call the API broke off drops the candidate, since it never got its three tries', async () => {
+  const dir = workRepo(FILES);
+  const before = head(dir);
+  const nothing = { output: { changed: false, summary: 'cannot' } };
+  withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }], fixer: [nothing, { apiError: 'API Error: Overloaded' }, nothing] });
+  const dropped = [];
+  const res = await run(dir, { candidates: [cand('foo')], check: NEEDS_FIX, onDrop: (d) => dropped.push(d.reason) });
+  assert.deepEqual(res.recorded, []);
+  assert.equal(dropped.length, 1);
+  assert.match(dropped[0], /^fixer call failed: .*Overloaded/);
+  assert.equal(head(dir), before);
+  assert.equal(read(dir, 'src/a.py'), FILES['src/a.py']);
+});
+
+test('a fixer that hits its spending cap on every try is failed-check', async () => {
+  const dir = workRepo(FILES);
+  const capped = { error: 'Reached max budget' };
+  withFake({ cleaner: [{ output: REMOVED, edits: [REMOVE_FOO] }], fixer: [capped, capped, capped] });
+  const res = await run(dir, { candidates: [cand('foo')], check: NEEDS_FIX });
+  assert.equal(res.recorded[0].outcome, 'failed-check');
 });
 
 test('a failed call that edited files before it died leaves nothing behind', async () => {

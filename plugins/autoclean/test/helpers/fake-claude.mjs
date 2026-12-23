@@ -7,7 +7,10 @@ import path from 'node:path';
 // prompt's first line (`autoclean role: <role>`) on stdin. A response may carry:
 //   edits: [{ file, from?, to?, delete? }]  applied in the cwd (from/to replace text, to alone writes the file)
 //   run:   a command for `sh -c` in the cwd
-//   output, cost, error                     the result JSON (error gives is_error and error_max_budget_usd)
+//   output, cost                            the result JSON
+//   error                                   the call hit its spending cap: is_error, error_max_budget_usd
+//   apiError, terminalReason                the API failed: is_error with subtype success, as claude prints it,
+//                                           and the reason it ended (api_error when not given)
 // Each call logs { argv, role, cwd } as one JSON line to <dir>/claude.calls. A role with no
 // response left prints an error result and exits 1.
 export function fakeClaude(script) {
@@ -40,6 +43,10 @@ if (response.run) spawnSync('sh', ['-c', response.run], { cwd: process.cwd(), st
 const cost = response.cost ?? 0;
 if (response.error) {
   print({ subtype: 'error_max_budget_usd', is_error: true, errors: [response.error], total_cost_usd: cost });
+  process.exit(1);
+}
+if (response.apiError) {
+  print({ subtype: 'success', is_error: true, terminal_reason: response.terminalReason ?? 'api_error', result: response.apiError, total_cost_usd: cost });
   process.exit(1);
 }
 print({ subtype: 'success', is_error: false, structured_output: response.output, total_cost_usd: cost });

@@ -105,6 +105,7 @@ test('a call that times out kills claude and everything it started, and counts a
   assert.ok(elapsedMs < limitMs + 7000, `took ${elapsedMs} ms`);
   assert.equal(r.ok, false);
   assert.match(r.error, new RegExp(`timed out after ${limitMs} ms`));
+  assert.equal(r.brokeOff, true);
   assert.equal(r.costUsd, ROLES.cleaner.budgetUsd);
   assert.equal(await goneSoon(pid), true, 'the grandchild is still running');
 });
@@ -115,6 +116,22 @@ test('a budget error is a failed call whose cost still counts', async () => {
   assert.equal(r.ok, false);
   assert.equal(r.costUsd, 0.75);
   assert.match(r.error, /budget/i);
+});
+
+test('only an API error counts as a call that broke off, not a failure the task itself leads to', async () => {
+  withFake({
+    cleaner: [
+      { apiError: 'API Error: Overloaded' },
+      { apiError: 'Prompt is too long', terminalReason: 'prompt_too_long' },
+      { error: 'Reached maximum budget' },
+      { cost: 0.1 },
+    ],
+  });
+  const results = [];
+  for (let i = 0; i < 4; i++) results.push(await callAgent('cleaner', cleanerVars, { cwd }));
+  assert.deepEqual(results.map((r) => [r.ok, r.brokeOff]), [[false, true], [false, false], [false, false], [false, false]]);
+  // claude gives an API error the subtype success, which has no place in the reason.
+  assert.equal(results[0].error, 'API Error: Overloaded');
 });
 
 test('consecutive calls take consecutive responses, and running out fails', async () => {
@@ -155,6 +172,7 @@ test('a missing claude binary, or a git that will not start, is a failed call, n
   let r = await callAgent('cleaner', cleanerVars, { cwd });
   assert.equal(r.ok, false);
   assert.match(r.error, /^could not run claude: /);
+  assert.equal(r.brokeOff, true);
   process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), 'empty-'));
   r = await callAgent('cleaner', cleanerVars, { cwd });
   assert.equal(r.ok, false);

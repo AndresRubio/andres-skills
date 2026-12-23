@@ -145,7 +145,9 @@ function changeKind(dir, base, candidate) {
 
 // Turns one candidate into a commit, or says why it didn't become one. It may leave the tree
 // dirty on a failure; the caller resets it. `previous` is the finder result before this removal.
-// Outcome `out-of-budget` means a fixer try would have eaten into the review reserve.
+// Outcome `out-of-budget` means a fixer try would have eaten into the review reserve. Outcome
+// `dropped` means an agent call broke off (a timeout, an API error), which says nothing against
+// the candidate.
 async function removeOne(ctx, previous) {
   const { dir, config, findCandidates, budget, say, candidate } = ctx;
   const noted = head(dir);
@@ -155,7 +157,7 @@ async function removeOne(ctx, previous) {
     who: 'cleaner',
     label: 'the cleaner call',
   });
-  if (!cleaned.ok) return failed('failed-agent', `cleaner call failed: ${cleaned.error}`);
+  if (!cleaned.ok) return failed(cleaned.brokeOff ? 'dropped' : 'failed-agent', `cleaner call failed: ${cleaned.error}`);
   const moved = headMoved('the cleaner');
   if (moved) return moved;
   if (cleaned.output.action === 'skipped') {
@@ -168,6 +170,7 @@ async function removeOne(ctx, previous) {
 
   let check = await runCheck(dir, config, say);
   let tries = 0;
+  let brokenOff = null;
   while (!check.ok && tries < MAX_FIXER_TRIES) {
     if (noRoomFor(budget, 'fixer')) return { outcome: 'out-of-budget' };
     tries += 1;
@@ -176,7 +179,10 @@ async function removeOne(ctx, previous) {
       who,
       label: `the fixer call on try ${tries}`,
     });
-    if (!fixed.ok) say(`${who}: call failed (${fixed.error})`);
+    if (!fixed.ok) {
+      say(`${who}: call failed (${fixed.error})`);
+      if (fixed.brokeOff) brokenOff = fixed.error;
+    }
     const fixerMoved = headMoved('the fixer');
     if (fixerMoved) return fixerMoved;
     const tracked = trackedFiles(dir);
@@ -189,6 +195,8 @@ async function removeOne(ctx, previous) {
     check = await runCheck(dir, config, say);
   }
   if (!check.ok) {
+    // The fixer never got its three tries, so the red check says nothing yet about the candidate.
+    if (brokenOff) return failed('dropped', `fixer call failed: ${brokenOff}`);
     const detail = lastLine(check.output);
     const how = check.timedOut ? 'timed out' : 'failed';
     return failed('failed-check', `check ${how} after ${tries} fixer tries${detail ? `: ${detail}` : ''}`);
@@ -213,9 +221,10 @@ async function removeOne(ctx, previous) {
 // commit is { sha, candidate, change }, change being 'removed' or 'unexported'. Every call's cost
 // is added to budget.spent. Stops before a cleaner or fixer call whose cap would eat into the
 // review reserve. A candidate cut short that way is not recorded. onRecord gets each recorded
-// outcome as soon as it is known.
+// outcome as soon as it is known, and onDrop each candidate left out without being recorded
+// because an agent call broke off, as { candidate, reason }.
 // repoDir is the owner's repo the worktree belongs to: an agent call that changes it throws.
-export async function removeCandidates({ dir, repoDir, config, candidates, findCandidates, budget, log, onRecord = () => {} }) {
+export async function removeCandidates({ dir, repoDir, config, candidates, findCandidates, budget, log, onRecord = () => {}, onDrop = () => {} }) {
   if (!repoDir) throw new Error('removeCandidates needs the owner\'s repo folder (repoDir)');
   const commits = [];
   const recorded = [];
@@ -244,6 +253,10 @@ export async function removeCandidates({ dir, repoDir, config, candidates, findC
       say('stopped before a fixer try, not recorded');
       log(budgetStop(budget));
       return { commits, recorded, stoppedForBudget: true };
+    }
+    if (result.outcome === 'dropped') {
+      onDrop({ candidate, reason: result.reason });
+      continue;
     }
     if (result.outcome !== 'skipped') say(`${result.outcome} (${result.reason})`);
     const entry = { candidate, outcome: result.outcome, reason: result.reason };
