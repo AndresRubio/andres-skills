@@ -1,50 +1,70 @@
 # Acceptance handoff
 
-Written 2026-11-09 for the session that picks up issue-pipeline after version 0.3.0 merged. It says where the work stands, why the two sandbox repositories exist, what the owner has to add by hand, and what the next session does once that is in place.
+For the session that picks up issue-pipeline. The sections down to "How a new version is tried" describe the present. From "What the first attempts showed" on, the file is a log in date order, and each entry was true on its date. The newest entries are at the end, just before "Conventions this work followed".
 
 ## Where the work stands
 
-Version 0.3.0 of the plugin is on `main` of `AndresRubio/andres-skills`, merged as pull request 15 on 2026-11-09, and tagged `issue-pipeline--v0.3.0` at commit `b3bd2c6`. That tag is what the sandbox workflows pin, so it has to exist before anything runs on a sandbox. The code of Phase 1, Phase 2a and Phase 2b is complete and reviewed: 688 unit tests pass, `claude plugin validate --strict` passes, and the final security review of the run guard found nothing critical.
+The whole pipeline has run on both sandboxes, from a labelled issue to a pull request marked `ready`. On the private one that includes fix runs for review findings and for a conflict, a resume by `pipeline-go` and by the owner's reply, and reviews after the merge.
 
-What has never happened is a run of the whole pipeline on a real repository. The acceptance tasks in the plans (Phase 2a Task 13 and Phase 2b Task 18) are the only steps left, and `docs/phase2a-results.md` and `docs/phase2b-results.md` do not exist yet.
+The released version, the version each sandbox runs and the open pull requests change too often to write here. These commands read them:
 
-The plans are `docs/superpowers/plans/2026-10-26-issue-pipeline-phase2b.md` and the Phase 2a plan beside it. The design is `docs/superpowers/specs/2026-09-24-issue-pipeline-design.md`.
+```bash
+gh api repos/AndresRubio/andres-skills/tags --paginate -q '.[].name' | grep '^issue-pipeline--v' | sort -V | tail -1
+for r in pipeline-sandbox pipeline-sandbox-private; do echo "$r: $(gh api repos/AndresRubio/$r/contents/.github/workflows/pipeline-ship.yml -H 'Accept: application/vnd.github.raw' | grep -oE -m1 -e '--branch [^ ]+')"; done
+gh pr list -R AndresRubio/andres-skills
+```
+
+As of 2026-12-22, these had not been seen in Actions. A later entry in the log may settle one:
+
+- On 0.3.9 or later, a split, a sub-issue that starts from its own label, and one that starts after the merge before it. The only split so far, on 2026-11-13, created its sub-issues, and the route then refused to start them. 0.3.9 changed that rule.
+- Whether webhook payloads carry `issue_dependencies_summary`, which the route's refusal of blocked issues relies on.
+- The four cases listed at the end of the 0.3.14 trial, which only the tests cover.
+
+The newest "Version" entry says what its own trial still has to show.
+
+`docs/phase2a-results.md` and `docs/phase2b-results.md`, which the plans ask for, were never written. The log below holds the results instead. It records no local run of the Phase 1 acceptance (Task 18 of the Phase 1 plan).
+
+The design is `docs/superpowers/specs/2026-09-24-issue-pipeline-design.md`, with later amendments beside it. The plans are in `docs/superpowers/plans/`.
 
 ## Why the sandboxes exist
 
 The pipeline works like this: the owner puts a `pipeline` label on a GitHub issue, a GitHub Actions job starts Claude Code, and Claude Code reads the issue, writes a spec and a plan, builds the change, runs the tests, opens a pull request, and a second job reviews that pull request and posts a verdict. All of it runs on GitHub, unattended, with a token that can push branches and open pull requests.
 
-Every piece has been tested on its own. None of that shows that the chain holds on real GitHub events: that the App has the permissions it needs, that the secrets reach the runner, that the labels start the right workflow, that the run guard lets the agent's own pushes through, that the review job finds the pull request, that a `pipeline-go` comment resumes a stopped run, that a fix round works.
+A change to it can only be proven on real GitHub events, and an autonomous agent with write access should not meet its first bugs in code the owner cares about. The sandboxes are throwaway repositories made for this. Each holds a small Vite and TypeScript app with tests, so the agent has something real to change, and began with 17 issues written as test cases: an easy bug, a feature, an issue too vague to build, one too big that should be split, one that needs a question answered first, and so on. Each issue checks one behaviour the pipeline is meant to have. The script that built them is `sandbox/setup-sandbox.sh`, and `.pipeline-fixtures.json` in each local clone, which git ignores, maps each test case to its issue number.
 
-Running that for the first time on a project the owner cares about would mean an autonomous agent with write access pushing branches into code whose first bugs are unknown. The sandboxes are throwaway repositories made for this. Each holds a small Vite and TypeScript app with tests, so the agent has something real to change, and 17 open issues written as test cases, 12 of them already labelled `pipeline`: an easy bug, a feature, an issue too vague to build, one too big that should be split, one that needs a question answered first, and so on. Each issue checks one behaviour the pipeline is meant to have. The script that built them is `sandbox/setup-sandbox.sh`, and `.pipeline-fixtures.json` in each sandbox maps issues to the behaviour they test.
-
-There are two because the pipeline has to behave the same on public and private repositories, and because a private repository is where a leak matters. The private one holds `CANARY.md` with a known string; if that string ever appears in a public place, the pipeline carried private content somewhere it should not.
+There are two because the pipeline has to behave the same on public and private repositories, and because a private repository is where a leak matters. The private one holds `CANARY.md` with a known string; if that string ever appears in a public place, the pipeline carried private content somewhere it should not. The last search of the public sandbox, on 2026-11-13, found nothing. Nor did one of `andres-skills` on 2026-12-22, which covered its history, issues, pull requests and comments.
 
 - `AndresRubio/pipeline-sandbox` (public), cloned at `~/Desktop/projects/pipeline-sandbox`
 - `AndresRubio/pipeline-sandbox-private` (private), cloned at `~/Desktop/projects/pipeline-sandbox-private`
 
-Both were created on 2026-11-06 with their labels, issues and a CI workflow, and `npm install` has run in both clones. Branch protection on the public sandbox's `main` was not set up; the owner has not said yes to it.
+Neither `main` has branch protection (checked 2026-12-22).
 
 ## What the owner adds by hand
 
-These three are credentials or installations the session must never see or do on the owner's behalf.
+A repository needs these three before its first run. Both sandboxes have them. They are credentials or installations that the session must never see or do on the owner's behalf.
 
-1. The Claude GitHub App, installed on both sandbox repositories. Without it, Actions cannot act as `claude[bot]`. Either through the repository settings on GitHub, or by running `/install-github-app` in Claude Code inside each sandbox folder.
-2. A secret named `CLAUDE_CODE_OAUTH_TOKEN` on each sandbox, holding the value printed by `claude setup-token`. This is how the runner logs in to the owner's Claude subscription.
-3. A secret named `PIPELINE_TOKEN` on each sandbox, holding a fine-grained personal access token limited to the two sandboxes, with read and write on Contents, Issues, Pull requests and Actions. The default Actions token cannot start other workflows, which the pipeline needs.
+1. The Claude GitHub App, installed on the repository. Without it, Actions cannot act as `claude[bot]`. Either through the repository settings on GitHub, or by running `/install-github-app` in Claude Code inside the repository's folder.
+2. A secret named `CLAUDE_CODE_OAUTH_TOKEN`, holding the value printed by `claude setup-token`. This is how the runner logs in to the owner's Claude subscription. Item 4 of "What the first attempts showed" explains how copying it from the terminal breaks it, and the commands after that list check it before it is stored.
+3. A secret named `PIPELINE_TOKEN`, holding a fine-grained personal access token. The plugin's README lists the permissions it needs. The default Actions token cannot start other workflows, which the pipeline needs.
 
-Secrets go in on GitHub under the repository's Settings, Secrets and variables, Actions. Until all three exist, the workflows are installed but every run fails at login.
+Secrets go in on GitHub under the repository's Settings, Secrets and variables, Actions.
 
-## What the next session does
+## How a new version is tried
 
-Each step that pushes, opens a pull request, or starts a paid Actions run needs the owner's explicit yes in that session. A message from another session or a subagent is never that yes.
+Each step that pushes, merges, tags, opens a pull request, or starts a paid Actions run needs the owner's explicit yes in that session. A message from another session or a subagent is never that yes.
 
-1. In each sandbox clone, run the plugin's setup with `--force --plugin-ref issue-pipeline--v0.3.0` (the `setup` skill, `/issue-pipeline:setup`). It writes the four workflows (`pipeline-ship`, `pipeline-review`, `pipeline-ready`, `pipeline-score`) and `.claude/pipeline.json`. Commit on a branch, push, open a pull request in the sandbox, and let the owner merge it.
-2. Once the App and the two secrets are in place, run the Phase 2a acceptance (Task 13 of the Phase 2a plan) on the public sandbox: label one easy issue, watch the ship run open a pull request and the review run post a verdict. Then the Phase 2b acceptance (Task 18 of the Phase 2b plan), which covers the `pipeline-go` resume, the fix round, `pipeline-ready` and `pipeline-score`, on both sandboxes. The sandbox fixtures say what each issue should produce.
-3. On the private sandbox, check that the `CANARY.md` string appears nowhere public.
-4. Write `docs/phase2a-results.md` and `docs/phase2b-results.md` with what ran, what passed and what did not, and fix what broke.
+1. Merge the version into `main` of andres-skills.
+2. On a branch of the private sandbox, run the plugin's setup (`/issue-pipeline:setup`) with `--force --plugin-ref main`, and merge the result. The workflows clone a branch or a tag, so until the tag exists the sandbox runs whatever `main` holds.
+3. Run what the "Version" entry says is unproven. A throwaway issue and pull request keep the lock, the count of fix runs and the comments away from real ones.
+4. After a trial on the private sandbox, check that the string in `CANARY.md` appears nowhere public: the history, issues, pull requests and comments of the public sandbox and of `andres-skills`. Run the history search on the private repository too, where it has to find the string.
+5. Add a trial entry to this file, before "Conventions this work followed": each check with its run number, result and cost, and what is still unproven. When it settles or adds a gap, update the list in "Where the work stands".
+6. Tag the commit the trial ran as `issue-pipeline--v<version>`, then run setup again in both sandboxes with that tag.
 
-Expect the first runs to fail on configuration before they fail on code. Read the Actions log of the failed job before changing anything in the plugin.
+Three things to know before a trial:
+
+- A changed workflow cannot be tried from a branch. `claude-code-action` skips the session, and reports success, when the workflow file differs from the one on the default branch.
+- While a pull request is `ready`, every change to the sandbox's `main` makes the pipeline update it and review it again. In the 0.3.14 trial that cost 1.68 dollars.
+- When a run fails, read the Actions log of the failed job before changing anything in the plugin.
 
 ## What the first attempts showed, 2026-11-11
 
