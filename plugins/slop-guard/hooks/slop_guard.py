@@ -9,8 +9,9 @@ Modes, picked by the first argument:
           would take, worked out by commit_scope.py as in the humanizer mod: the index,
           the working tree for -a or a named path, and what a `git add` earlier in the
           command is about to stage, in the repo a `cd` or `git -C` leads to. Lines
-          already in HEAD never count. Prefix the command with SLOP_OK=1 to pass a commit
-          whose flagged lines are deliberate.
+          already in HEAD never count. In a merge a finding that a merged branch already
+          has does not count either, and one the resolution writes does. Prefix the command
+          with SLOP_OK=1 to pass a commit whose flagged lines are deliberate.
   diff    `slop_guard.py diff [BASE]`: check the lines the working tree adds since BASE
           (HEAD when left out), untracked files included. For a check script or CI.
   file    `slop_guard.py file PATH`: check one whole file.
@@ -32,8 +33,8 @@ import sys
 # The tests load this file by path, so its folder is not on sys.path by itself.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from commit_scope import (
-    ENV_WORD, added_lines, commit_files, commit_scopes, git_call, git_names, git_top,
-    index_texts, run_git, shell_steps)
+    ENV_WORD, added_lines, commit_files, commit_scopes, compared_to, git_call, git_names,
+    git_top, in_every, index_texts, run_git, shell_steps)
 from rules import check_source, describe
 from source_text import Source, is_code_file, is_generated, language_of
 
@@ -192,7 +193,7 @@ def has_head(top):
 def removed_texts(top, takes_index, trees, rev="HEAD"):
     """{name: its text in `rev`} for every code file the change removes. `trees` are the
     (folder, specs) whose working-tree deletions count."""
-    gone = git_names(top, *REMOVED, "--cached") if takes_index else []
+    gone = git_names(top, *REMOVED, *compared_to(rev, cached=True)) if takes_index else []
     for where, specs in trees:
         gone += git_names(where, *REMOVED, rev, "--", *specs)
     gone = [n for n in dict.fromkeys(gone) if is_code_file(os.path.join(top, n))]
@@ -251,27 +252,36 @@ def new_findings(found, texts, top, removed, check, rev="HEAD"):
     return kept
 
 
-def scope_findings(where, takes_index, tree_specs, adds):
-    """The strong findings on the lines one commit would add to code files."""
-    files = commit_files(where, takes_index, tree_specs, adds, is_code_file)
-    cached = added_lines(files.top, files.index, cached=True)
-    worked = added_lines(files.top, files.tree, cached=False)
-    staged = index_texts(files.top, files.index)
+def findings_since(rev, files, texts, takes_index):
+    """The strong findings on the lines of a commit's code files that `rev` does not have.
+    `files` is what commit_files gives, `texts` holds each file as the commit takes it."""
+    cached = added_lines(files.top, files.index, cached=True, rev=rev)
+    worked = added_lines(files.top, files.tree, cached=False, rev=rev)
     # Without a HEAD every file is new. With one, a diff that cannot be read says nothing
     # about what the commit adds, and those files are let through.
     first_commit = not has_head(files.top)
-    found, texts = [], {}
-    for name in files.new + files.tree + files.index:
-        text = staged.get(name) if name in files.index else read(os.path.join(files.top, name))
+    found = []
+    for name, text in texts.items():
         lines = cached if name in files.index else worked
         whole = name in files.new or (lines is None and first_commit)
-        if text is None or (lines is None and not whole):
+        if lines is None and not whole:
             continue
-        texts[name] = text
         found += findings_for(name, text, None if whole else lines.get(name, set()), strong_only=True)
     return new_findings(found, texts, files.top,
-                        lambda: removed_texts(files.top, takes_index, files.trees),
-                        lambda name, text, added, _: findings_for(name, text, added, strong_only=True))
+                        lambda: removed_texts(files.top, takes_index, files.trees, rev=rev),
+                        lambda name, text, added, _: findings_for(name, text, added, strong_only=True),
+                        rev=rev)
+
+
+def scope_findings(where, takes_index, tree_specs, adds):
+    """The strong findings one commit would add to code files. A merge has several parents,
+    and a finding counts when it is new to each. The findings are compared and not the added
+    lines, because a resolution can put a broken handler together from lines of both sides."""
+    files = commit_files(where, takes_index, tree_specs, adds, is_code_file)
+    texts = {name: read(os.path.join(files.top, name)) for name in files.new + files.tree}
+    texts.update(index_texts(files.top, files.index))
+    texts = {name: text for name, text in texts.items() if text is not None}
+    return in_every([findings_since(rev, files, texts, takes_index) for rev in files.parents])
 
 
 def deny(reason):

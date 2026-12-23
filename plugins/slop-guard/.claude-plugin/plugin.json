@@ -1,6 +1,6 @@
 {
   "name": "slop-guard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": { "name": "AndresRubio" },
   "description": "Catches code slop with fixed rules on the lines a change adds: feedback on code files Claude writes, and a refusal when a git commit adds a line that breaks a strong rule (a placeholder where code should be, chat residue in a comment, a check switched off with no reason, an error caught and dropped in Python, TypeScript or JavaScript)."
 }

@@ -22,10 +22,12 @@ Modes, picked by the first argument:
           unclosed quote) is read whole, flags aside. A `git commit` is also
           denied while a line it adds to a .md/.txt/.rst file has any tell,
           whatever tool wrote it (a Bash heredoc never reaches the post hook); text
-          already in HEAD never blocks. That covers the lines of a prose file
-          the same commit moves, renames or removes, and a line of a changed
-          file whose prose is the same as before (only a code span, a URL or
-          the indent differs). The files are what the commit would take:
+          already in HEAD never blocks, and in a merge neither does the text of
+          the branches it brings in; a line the resolution writes is checked.
+          That covers the lines of a prose file the same commit moves, renames
+          or removes, and a line of a changed file whose prose is the same as
+          before (only a code span, a URL or the indent differs). The files are
+          what the commit would take:
           the index, the working tree for -a or a named path, and whatever a `git
           add` earlier in the command is about to stage, in the repo a `cd` or
           `git -C` leads to. A folder given as a variable cannot be followed, and
@@ -55,7 +57,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from commit_scope import (  # noqa: E402 (the path line above has to run first)
     ENV_WORD, SHELL_WORD, added_lines, command_skeleton, commit_files, commit_scopes,
-    git_call, git_names, index_texts, shell_pipelines, unquote)
+    compared_to, git_call, git_names, index_texts, shell_pipelines, unquote)
 
 PROSE_EXT = {".md", ".markdown", ".mdx", ".txt", ".rst"}
 # Files that discuss the tells instead of using them.
@@ -273,7 +275,7 @@ def file_text(path):
 LEADING_CD = re.compile(r"^\s*cd\s+(?:\"([^\"]+)\"|'([^']+)'|(\S+))\s*(?:&&|;)")
 
 
-MAX_HEAD_FILES = 500
+MAX_PARENT_FILES = 500
 
 
 def prose_form(line):
@@ -282,23 +284,23 @@ def prose_form(line):
     return strip_layout(strip_code(line)).strip()
 
 
-def head_prose(top, takes_index, trees, kept):
-    """What HEAD already says, as prose forms: (the lines of every prose file the commit
-    removes, {name: the lines HEAD has for a file the commit changes}). A moved or renamed
-    file is one path removed and another added, so its text is already in HEAD however git
-    pairs the two; and a line whose only change is inside a code span is no new writing.
-    `trees` are the (folder, specs) whose working-tree deletions the commit takes. Both
-    are empty when git cannot answer."""
+def parent_prose(rev, files, takes_index):
+    """What `rev`, a parent of the commit, already says, as prose forms: (the lines of every
+    prose file the commit removes, {name: the lines `rev` has for a file the commit changes}).
+    A moved or renamed file is one path removed and another added, so its text is already in
+    `rev` however git pairs the two; and a line whose only change is inside a code span is no
+    new writing. `files` is what commit_files gives. Both are empty when git cannot answer."""
+    top, kept = files.top, files.tree + files.index
     gone = []
     base = ("diff", "--no-renames", "--name-only", "--diff-filter=D", "-z")
     try:
         if takes_index:
-            gone += git_names(top, *base, "--cached")
-        for where, specs in trees:
-            gone += git_names(where, *base, "HEAD", "--", *specs)
+            gone += git_names(top, *base, *compared_to(rev, cached=True))
+        for where, specs in files.trees:
+            gone += git_names(where, *base, rev, "--", *specs)
         gone = [n for n in dict.fromkeys(gone) if is_prose_file(os.path.join(top, n))]
-        names = list(dict.fromkeys(gone + list(kept)))[:MAX_HEAD_FILES]
-        texts = index_texts(top, names, rev="HEAD")
+        names = list(dict.fromkeys(gone + kept))[:MAX_PARENT_FILES]
+        texts = index_texts(top, names, rev=rev)
     except (OSError, ValueError, subprocess.SubprocessError):
         return set(), {}
 
@@ -309,17 +311,28 @@ def head_prose(top, takes_index, trees, kept):
     return moved, {n: forms(texts[n]) for n in kept if n in texts}
 
 
+def new_to_every_parent(files, names, cached):
+    """{name: the line numbers that no parent of the commit has}. None when git can compare
+    with no parent, such as in a repo with no commits: the whole file counts then."""
+    diffs = [added_lines(files.top, names, cached, rev) for rev in files.parents]
+    diffs = [lines for lines in diffs if lines is not None]
+    if not diffs:
+        return None
+    return {name: set.intersection(*(lines.get(name, set()) for lines in diffs)) for name in names}
+
+
 def scope_prose(where, takes_index, tree_specs, adds):
     """{(repo, name): the lines the commit would add} for one commit's prose files. The
     working tree's copy wins over the index's for a file a -a, a named path or an add
     will take. Fences are blanked over the whole file first, so an added line inside one
-    stays code. Text already in HEAD never comes back, so old tells cannot block: that
-    covers the lines of a file the commit moves, which leave one path and arrive at another."""
-    top, new, tree, index, trees = commit_files(
-        where, takes_index, tree_specs, adds, is_prose_file)
-    cached, worked = added_lines(top, index, cached=True), added_lines(top, tree, cached=False)
+    stays code. Text already in a parent of the commit never comes back, so old tells cannot
+    block: that covers the lines of a file the commit moves, which leave one path and arrive
+    at another, and in a merge the text of the branches it brings in."""
+    files = commit_files(where, takes_index, tree_specs, adds, is_prose_file)
+    top, new, tree, index = files.top, files.new, files.tree, files.index
+    cached, worked = new_to_every_parent(files, index, True), new_to_every_parent(files, tree, False)
     index_text = index_texts(top, index)
-    moved, own = head_prose(top, takes_index, trees, tree + index)
+    said_by = [parent_prose(rev, files, takes_index) for rev in files.parents]
     out = {}
     for name in new + tree + index:
         path = os.path.join(top, name)
@@ -334,7 +347,7 @@ def scope_prose(where, takes_index, tree_specs, adds):
             continue
         lines = cached if name in index else worked
         whole = name in new or lines is None
-        said = moved | own.get(name, set())
+        said = set().union(*(moved | own.get(name, set()) for moved, own in said_by))
         if not whole or said:
             nuevas = None if whole else lines.get(name, set())
             crudas = text.split("\n")

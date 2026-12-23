@@ -16,7 +16,7 @@ The humanizer commit check is an exception to the Guards section. The commit goe
 
 The slop-guard commit check has the same exception for the same reason. It also lets the commit through when the command can't be scanned.
 
-`plugins/humanizer/hooks/commit_scope.py` and `plugins/slop-guard/hooks/commit_scope.py` are one file kept in two places, because a plugin installs as its own folder and can't import from another. It reads a Bash command and asks git which files and lines a commit would take. `tests/test_commit_scope_copy.py` in each mod fails when the copies differ. Change both in one commit and bump both versions.
+`plugins/humanizer/hooks/commit_scope.py` and `plugins/slop-guard/hooks/commit_scope.py` are one file kept in two places, because a plugin installs as its own folder and can't import from another. It reads a Bash command and asks git which files and lines a commit would take. While a merge waits to be committed, `MERGE_HEAD` names the merged branches, and both hooks compare the commit with each of them as well as with HEAD: only what is new to every parent can refuse it. A squash merge or a cherry-pick has one parent, so there the lines count as the author's own. `tests/test_commit_scope_copy.py` in each mod fails when the copies differ. Change both in one commit and bump both versions.
 
 A new rule for slop-guard goes in `hooks/rules/`, in the module of its language, as one `Rule` in that module's list. Run it over real history before making it strong: a strong rule refuses commits, so one honest line it flags is one too many.
 

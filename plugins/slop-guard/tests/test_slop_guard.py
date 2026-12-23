@@ -167,7 +167,9 @@ class PostTest(RepoTest):
         self.assertIn("...and 3 more", reason)
 
 
-class CommitTest(RepoTest):
+class CommitRepoTest(RepoTest):
+    """A repository, and the commit hook's answer to a command run in it."""
+
     def decide(self, command, cwd=None):
         cwd = cwd or self.repo
         result = run_hook("commit", {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd}, cwd)
@@ -182,6 +184,8 @@ class CommitTest(RepoTest):
         self.write(name, text)
         git(self.repo, "add", name)
 
+
+class CommitTest(CommitRepoTest):
     def test_a_staged_strong_finding_refuses_the_commit(self):
         self.stage("new.py", SWALLOW)
         reason = self.decide('git commit -m "add new"')
@@ -319,6 +323,116 @@ class CommitTest(RepoTest):
             self.write("first.py", SWALLOW, folder)
             git(folder, "add", ".")
             self.assertIn("first.py:3", self.decide('git commit -m "first"', cwd=folder))
+
+
+class MergeTest(CommitRepoTest):
+    """A merge that waits to be committed. What a branch already committed is not new; what
+    the resolution writes is."""
+
+    def setUp(self):
+        super().setUp()
+        self.commit_files({"shared.py": "mode = 0\n"})
+
+    def commit_files(self, files):
+        for name, text in files.items():
+            self.stage(name, text)
+        git(self.repo, "commit", "-q", "-m", "work")
+
+    def branch(self, name, files):
+        """A branch off the current commit, with one commit that writes these files."""
+        git(self.repo, "checkout", "-q", "-b", name)
+        self.commit_files(files)
+        git(self.repo, "checkout", "-q", "-")
+
+    def merge(self, *branches, folder=None):
+        """`git merge --no-commit`, which exits 1 when it stops at a conflict."""
+        folder = folder or self.repo
+        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", *branches], cwd=folder, capture_output=True)
+        path = subprocess.run(["git", "rev-parse", "--git-path", "MERGE_HEAD"], cwd=folder,
+                              capture_output=True, text=True, check=True).stdout.strip()
+        with open(os.path.join(folder, path), encoding="ascii") as f:
+            self.assertEqual(len(branches), len(f.read().split()))
+
+    def conflict(self, theirs="mode = 2\n"):
+        """A merge stopped at shared.py, whose other side also brings a file with a finding."""
+        self.branch("other", {"theirs.py": SWALLOW, "shared.py": theirs})
+        self.commit_files({"shared.py": "mode = 1\n"})
+        self.merge("other")
+
+    def test_what_the_other_branch_committed_never_refuses(self):
+        self.conflict()
+        self.stage("shared.py", "mode = 3\n")
+        self.assertIsNone(self.decide('git commit -m "merge"'))
+
+    def test_a_resolution_staged_by_the_command_never_refuses_either(self):
+        self.conflict()
+        self.write("shared.py", "mode = 3\n")
+        for command in ('git add shared.py && git commit -m "merge"', 'git add -A && git commit -m "merge"',
+                        'git commit -am "merge"'):
+            self.assertIsNone(self.decide(command), command)
+
+    def test_a_finding_the_resolution_writes_is_refused(self):
+        self.conflict()
+        self.write("shared.py", "mode = 3\n" + SWALLOW)
+        for command in ('git add shared.py && git commit -m "merge"', 'git commit -am "merge"'):
+            reason = self.decide(command)
+            self.assertIn("shared.py:4 [P3 strong]", reason)
+            self.assertNotIn("theirs.py", reason)
+        git(self.repo, "add", "shared.py")
+        self.assertIn("shared.py:4 [P3 strong]", self.decide('git commit -m "merge"'))
+
+    def test_a_finding_added_to_a_file_the_other_branch_brought_is_refused(self):
+        self.conflict()
+        self.stage("shared.py", "mode = 3\n")
+        self.stage("theirs.py", SWALLOW + "# ... existing code ...\n")
+        reason = self.decide('git commit -m "merge"')
+        self.assertIn("theirs.py:5 [G1 strong]", reason)
+        self.assertNotIn("theirs.py:3", reason)
+
+    def test_a_resolution_that_keeps_both_sides_brings_no_new_lines(self):
+        self.conflict(theirs="mode = 2\n" + SWALLOW)
+        self.stage("shared.py", "mode = 1\nmode = 2\n" + SWALLOW)
+        self.assertIsNone(self.decide('git commit -m "merge"'))
+
+    def test_a_handler_put_together_from_both_sides_is_refused(self):
+        self.branch("other", {"shared.py": "try:\n    run()\nexcept ValueError:\n    pass\n"})
+        self.commit_files({"shared.py": "try:\n    run()\nexcept Exception:\n    log()\n"})
+        self.merge("other")
+        self.stage("shared.py", SWALLOW)
+        self.assertIn("shared.py:3 [P3 strong]", self.decide('git commit -m "merge"'))
+
+    def test_every_branch_of_an_octopus_merge_counts(self):
+        self.branch("one", {"one.py": SWALLOW})
+        self.branch("two", {"two.py": SWALLOW})
+        self.commit_files({"ours.py": CLEAN})
+        self.merge("one", "two")
+        self.assertIsNone(self.decide('git commit -m "merge"'))
+        self.stage("ours.py", CLEAN + SWALLOW)
+        reason = self.decide('git commit -m "merge"')
+        self.assertIn("ours.py:4 [P3 strong]", reason)
+        self.assertEqual(1, reason.count("[P3 strong]"), reason)
+
+    def test_a_line_that_followed_our_rename_is_not_new(self):
+        body = "".join(f"step_{k}()\n" for k in range(10))
+        self.commit_files({"before.py": body + SWALLOW})
+        self.branch("other", {"before.py": body + SWALLOW + "# ... existing code ...\n"})
+        git(self.repo, "mv", "before.py", "after.py")
+        git(self.repo, "commit", "-q", "-m", "rename")
+        self.merge("other")
+        self.assertIsNone(self.decide('git commit -m "merge"'))
+
+    def test_a_merge_in_a_linked_worktree_is_seen_from_a_subfolder(self):
+        self.branch("other", {"theirs.py": SWALLOW})
+        self.commit_files({"src/ours.py": CLEAN})
+        linked = os.path.join(self.repo, "linked")
+        git(self.repo, "worktree", "add", "-q", "-b", "side", linked)
+        self.merge("other", folder=linked)
+        self.assertIsNone(self.decide('git commit -m "merge"', cwd=os.path.join(linked, "src")))
+
+    def test_a_line_another_branch_has_counts_when_no_merge_waits(self):
+        self.branch("other", {"theirs.py": SWALLOW})
+        git(self.repo, "checkout", "other", "--", "theirs.py")
+        self.assertIn("theirs.py:3 [P3 strong]", self.decide('git commit -m "copy"'))
 
 
 class DiffAndFileTest(RepoTest):
