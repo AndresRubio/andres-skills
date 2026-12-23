@@ -1,6 +1,6 @@
 # Fix run limit amendment (2026-12-22)
 
-Amendment to `2026-09-24-issue-pipeline-design.md` and `2026-12-18-review-round-cap-amendment.md`. Status: built on 2026-12-22 on the branch `fix/fix-run-limit-before-dispatch`, at the owner's request. Not yet run in Actions.
+Amendment to `2026-09-24-issue-pipeline-design.md` and `2026-12-18-review-round-cap-amendment.md`. For issue-pipeline 0.3.15. Status: built on 2026-12-22 on the branch `fix/fix-run-limit-before-dispatch`, at the owner's request. Not yet run in Actions.
 
 ## Why
 

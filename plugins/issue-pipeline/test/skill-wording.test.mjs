@@ -134,13 +134,14 @@ test('the pipeline stops win over the rulings subagent-driven-development makes 
   assert.doesNotMatch(step3, /Its questions for a human are handled/);
 });
 
-test('a merge conflict cannot lose earlier fixes, and an unclear one is aborted before the stop procedure commits', () => {
-  const conflict = read('stages/fix.md').match(/^ {3}2\. \*\*A conflict\*\*.*$/m)?.[0] ?? '';
-  assert.match(conflict, /first commit what item 1 changed[^\n]*Then `git merge "origin\/<baseRefName>"`/);
-  // A run that exists only for the conflict has nothing to commit, and that is not a failure.
-  assert.match(conflict, /item 1 changed outside `docs\/pipeline\/`, if it changed anything/);
-  assert.match(conflict, /Stage only the files that had conflicts, by name, never with `git add -A`/);
-  assert.match(conflict, /run `git merge --abort` first[^\n]*then run the stop procedure/i);
+// fix-merge.test.mjs shows what the three commands keep, commit and refuse.
+test('fix mode merges its base through the merge commands, and aborts an open merge before it stops', () => {
+  const conflict = read('stages/fix.md').match(/^ {3}2\. \*\*A conflict\*\*[\s\S]*?(?=^ {3}3\. )/m)?.[0] ?? '';
+  assert.match(conflict, /`node "\$PIPELINE" fix-merge --base "origin\/<baseRefName>" --message-file [\s\S]*checks\.txt[\s\S]*`node "\$PIPELINE" fix-merge-commit --message-file /);
+  assert.doesNotMatch(conflict, /`git (merge|commit)/, 'the commands do these');
+  assert.match(conflict, /To stop while the merge is open[^\n]*first run `node "\$PIPELINE" fix-merge-abort`[^\n]*Then run the stop procedure/);
+  // A refusal over markers is not hard rule 7's failed command.
+  assert.match(conflict, /conflict markers are left,[^\n]*that is no reason to stop/);
   // The fixes are committed by then, so the stop procedure has to count commits as well.
   assert.match(read('SKILL.md'), /only if this run changed files outside `docs\/pipeline\/`, whether uncommitted or in commits since FIX_BASE/);
 });

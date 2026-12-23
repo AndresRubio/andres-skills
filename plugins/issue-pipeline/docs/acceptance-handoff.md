@@ -686,7 +686,7 @@ What changed:
 
 A pull request that got the label from an older version and no run stays stuck after the upgrade. Take the label off and the next pass starts the run. It can still happen once after the upgrade, when a `pull_request` event runs the old `pipeline-ready.yml` from a merge commit GitHub has not rebuilt.
 
-It was merged as `842e207` (pull request 36). The tag `issue-pipeline--v0.3.14` waits for the owner's word.
+It was merged as `842e207` (pull request 36). The tag `issue-pipeline--v0.3.14` was put on that commit on 2026-12-22, after the trial below.
 
 ## The 0.3.14 trial on the private sandbox, 2026-12-22
 
@@ -710,7 +710,15 @@ The trial cost 4.70 dollars, with two score runs of about a cent each. Moving th
 
 Only the tests cover these: the wait while the linked issue has `needs-decision`, a dispatch that fails, a conflict with a skipped review, and a dispatch made with the default token instead of `PIPELINE_TOKEN`.
 
-Where it stands: issue 48 and pull request 49 are closed and their branch is deleted. The private sandbox pins `main` of andres-skills until 0.3.14 is tagged. The public sandbox still pins 0.3.13. Private pull request 35 is `ready` at `5cbe64a` and waits for the owner's merge.
+Where it stands: issue 48 and pull request 49 are closed and their branch is deleted. Both sandboxes pin `issue-pipeline--v0.3.14` (private pull request 50, public pull request 39), and a pass on each ran without errors. Private pull request 35 was merged as `ab9d3d3` on 2026-12-22. Its post-merge review (run 51137887573) had no findings and cost 0.57 dollars.
+
+## Version 0.3.15
+
+Built on the branch `feat/fix-merge-command` on 2026-12-22. The git steps of fix mode's conflict were prose that the session typed one by one, and two of the 0.3.11 corrections were about them. They are now three commands: `fix-merge` commits the run's earlier fixes and opens the merge, `fix-merge-commit` commits it, and `fix-merge-abort` drops it before a stop. The session still resolves the conflict and runs the checks in between. The conflict runs recorded above followed the prose.
+
+The version also carries the fix run limit (pull request 41). A pull request that has had `maxFixRounds` fix runs and still has red CI or a conflict used to get one more paid session, which refused to work. `pipeline-ready` now makes that count itself and asks the owner on the issue, after any review still running on that head has ended (`2026-12-22-fix-run-limit-amendment.md`).
+
+Not yet run in Actions. The trial, at the owner's word after the merge: a pipeline pull request that conflicts with `main`, as in the 0.3.14 trial. The session log has to show `fix-merge` and `fix-merge-commit`, with no `git merge` or `git commit` typed by hand for the merge. Both sandboxes pin the 0.3.14 tag, so the private one first has to move to this version. A conflict whose right resolution isn't clear, which is the case that runs `fix-merge-abort`, is worth a second pull request. For the limit, set `"maxFixRounds": 1` and open a pull request whose CI stays red after its first fix run: the next pass has to end in `needs-decision` with no `pipeline-ship` run.
 
 ## Conventions this work followed
 

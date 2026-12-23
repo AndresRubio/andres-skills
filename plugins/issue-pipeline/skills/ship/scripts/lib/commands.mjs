@@ -18,6 +18,7 @@ import { takeScreenshot } from './chrome.mjs';
 import { startPreview, stopPreview } from './preview.mjs';
 import { createWorktree, isolateInPlace, removeWorktreeIfEmpty } from './worktree.mjs';
 import { diffRisk } from './diff-risk.mjs';
+import { startMerge, commitMerge, abortMerge } from './fix-merge.mjs';
 import { revertCheck, changedTestFiles } from './revert-check.mjs';
 import { landedRange } from './landed.mjs';
 import { STAGE_POLICY, stageMark, readStages, stageTimings, loadUsage, buildRun, appendRun, refuseSymlink, readRunFile, sameRun, summaryLine } from './run-record.mjs';
@@ -349,6 +350,20 @@ export const COMMANDS = {
     required(v, 'issue-file', 'max');
     return fixRunBudget(readJson(v['issue-file']), { max: maxRuns(v.max) });
   },
+  // Fix mode's merge of the base branch, in two steps with the session's own work between them: it
+  // resolves the files `fix-merge` lists and runs the checks, then `fix-merge-commit` ends the merge.
+  // `fix-merge-abort` ends it without a commit, before a stop.
+  'fix-merge': (argv) => {
+    const v = parse(argv, { base: { type: 'string' }, 'message-file': { type: 'string' }, cwd: { type: 'string' } });
+    required(v, 'base', 'message-file');
+    return startMerge(v.cwd ?? process.cwd(), { base: v.base, messageFile: path.resolve(v['message-file']) });
+  },
+  'fix-merge-commit': (argv) => {
+    const v = parse(argv, { 'message-file': { type: 'string' }, cwd: { type: 'string' } });
+    required(v, 'message-file');
+    return commitMerge(v.cwd ?? process.cwd(), { messageFile: path.resolve(v['message-file']) });
+  },
+  'fix-merge-abort': (argv) => abortMerge(parse(argv, { cwd: { type: 'string' } }).cwd ?? process.cwd()),
   issue: (argv) => {
     const v = parse(argv, { repo: { type: 'string' } }, 1);
     const number = Number(v._[0]);
