@@ -14,11 +14,11 @@ for r in pipeline-sandbox pipeline-sandbox-private; do echo "$r: $(gh api repos/
 gh pr list -R AndresRubio/andres-skills
 ```
 
-As of 2026-12-22, these had not been seen in Actions. A later entry in the log may settle one:
+As of 2026-12-23, these had not been seen in Actions. A later entry in the log may settle one:
 
 - On 0.3.9 or later, a split, a sub-issue that starts from its own label, and one that starts after the merge before it. The only split so far, on 2026-11-13, created its sub-issues, and the route then refused to start them. 0.3.9 changed that rule.
 - Whether webhook payloads carry `issue_dependencies_summary`, which the route's refusal of blocked issues relies on.
-- The four cases listed at the end of the 0.3.14 trial, which only the tests cover.
+- A fix run dispatch that fails, a conflict on a head whose review was skipped, and a dispatch made with the default token instead of `PIPELINE_TOKEN`. Only the tests cover them.
 
 The newest "Version" entry says what its own trial still has to show.
 
@@ -718,7 +718,33 @@ Built on the branch `feat/fix-merge-command` on 2026-12-22. The git steps of fix
 
 The version also carries the fix run limit (pull request 41). A pull request that has had `maxFixRounds` fix runs and still has red CI or a conflict used to get one more paid session, which refused to work. `pipeline-ready` now makes that count itself and asks the owner on the issue, after any review still running on that head has ended (`2026-12-22-fix-run-limit-amendment.md`).
 
-Not yet run in Actions. The trial, at the owner's word after the merge: a pipeline pull request that conflicts with `main`, as in the 0.3.14 trial. The session log has to show `fix-merge` and `fix-merge-commit`, with no `git merge` or `git commit` typed by hand for the merge. Both sandboxes pin the 0.3.14 tag, so the private one first has to move to this version. A conflict whose right resolution isn't clear, which is the case that runs `fix-merge-abort`, is worth a second pull request. For the limit, set `"maxFixRounds": 1` and open a pull request whose CI stays red after its first fix run: the next pass has to end in `needs-decision` with no `pipeline-ship` run.
+It was merged as `15899d6` (pull request 38) on 2026-12-23, and the trial below ran that commit.
+
+## The 0.3.15 trial on the private sandbox, 2026-12-23
+
+At the owner's word in the session, the private sandbox moved to the workflows of `main` of andres-skills, with `maxFixRounds` at 1 (pull request 51). Two throwaway pull requests were made by hand from `3d76edb`, the sandbox's `main` before the archive feature, so that both conflicted with it:
+
+- Pull request 54 (issue 52) adds a function next to the archive ones. Both sides can be kept.
+- Pull request 55 (issue 53) asks for a header count of every stored book. `main` counts only the books that are not archived, and the issue allows one number only.
+
+| What was checked | Run | Result |
+|---|---|---|
+| A pass over both conflicts | 51449389379 | two fix runs dispatched |
+| The fix run for 54 | 51449452477 | `fix-merge`, then `fix-merge-commit`; no `git merge` or `git commit` typed for the merge. Both sides' functions and tests kept; 1.09 dollars |
+| Its review, and the pass after it | 51450084825, 51450465689 | `accepted`, 0.84 dollars, then `ready` |
+| The fix run for 55 | 51449470525 | `fix-merge`, then `fix-merge-abort`; the branch stayed at its head, and the issue got a question with both meanings and a recommendation; 0.39 dollars |
+| Five passes while issue 53 had `needs-decision` | 51449949000 to 51450168846 | waited for the owner |
+| `needs-decision` taken off issue 53 by hand | 51450540605 | the limit: comment and `needs-decision`, reason "a conflict with the base", no fix run |
+| A failing test pushed to 54 by hand, review still running | 51450892548 | waited: "fix run limit reached (maxFixRounds 1), and pipeline-review is still running" |
+| The pass after that review (51450830684, `revision-needed`, 0.89 dollars) | 51451217179 | the limit: one comment with the review's two findings, `needs-decision`, no fix run |
+
+The trial cost 3.65 dollars, with one score run of about a cent. The search for the `CANARY.md` string found it only in the private repository.
+
+The limit was never reached with "failed checks" as the reason. With a red test the review also asked for a revision, and that reason comes first. Only the tests cover red checks under an accepted review.
+
+One cost is new to these notes. A fix run pushes after stage 7, after stage 8 and with its run record. Each push starts a review, which the next push cancels if it is still running. A cancelled review can still be charged: 51449948976 cost 0.42 dollars of the total above. Of the ten cancelled reviews in the sandbox so far, two logged a cost (the other is 50551569613, 0.23 dollars) and eight logged none, so earlier trials may have cost more than their entries say. Pushing once at the end of a fix run would avoid it.
+
+Where it stands: issues 52 and 53 and pull requests 54 and 55 are closed and their branches are deleted. `maxFixRounds` is back to the default of 3 (pull request 56). The tag `issue-pipeline--v0.3.15` was put on `15899d6` the same day, at the owner's word. Both sandboxes pin it (private pull request 57, public pull request 40), and a pass on each ran without errors (51453151992 and 51453159961).
 
 ## Conventions this work followed
 
