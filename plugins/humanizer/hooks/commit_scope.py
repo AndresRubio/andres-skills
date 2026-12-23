@@ -6,7 +6,8 @@ two copies differ. Change both in the same commit and bump both versions.
 
 The module reads a command without running it: it splits the command into simple
 commands (quotes, heredocs, here-strings, pipelines), follows `cd` and `git -C`, reads the
-options of `git commit` and `git add`, and asks git which lines the commit adds.
+options of `git commit` and `git add`, and asks git which lines the commit adds. A commit
+that ends a merge has several parents, and it adds only what none of them has.
 """
 import codecs
 import os
@@ -332,12 +333,40 @@ def git_top(where):
     return run_git(where, "rev-parse", "--show-toplevel").decode("utf-8", "replace").strip()
 
 
-def changed_names(where, specs):
-    """Files under `specs` whose working copy differs from HEAD, named from the repo root.
+def commit_parents(where):
+    """(the repo root, the parents of the next commit made there). HEAD is the first. While a
+    merge waits to be committed MERGE_HEAD holds the others, one line for each branch."""
+    out = run_git(where, "rev-parse", "--show-toplevel", "--git-path", "MERGE_HEAD")
+    top, merge_head = out.decode("utf-8", "replace").rstrip("\n").rsplit("\n", 1)
+    try:
+        with open(os.path.join(where, merge_head), encoding="ascii") as f:
+            return top, ["HEAD", *f.read().split()]
+    except FileNotFoundError:
+        return top, ["HEAD"]
+
+
+def compared_to(rev, cached):
+    """The arguments that make `git diff` compare `rev` with the index (`cached`) or with the
+    working tree. For the index HEAD goes without saying: git then reads a repo with no
+    commits as an empty one, and fails there when HEAD is named."""
+    if not cached:
+        return [rev]
+    return ["--cached"] if rev == "HEAD" else ["--cached", rev]
+
+
+def in_every(lists):
+    """The items that are in every one of the lists, in the order of the first."""
+    first, *rest = lists
+    rest = [set(other) for other in rest]
+    return [item for item in first if all(item in other for other in rest)]
+
+
+def changed_names(where, specs, rev="HEAD"):
+    """Files under `specs` whose working copy differs from `rev`, named from the repo root.
     A repo with no commits has no HEAD, so there the index and the working tree are asked."""
     base = ("diff", "--name-only", "--diff-filter=ACMR", "-z")
     try:
-        return git_names(where, *base, "HEAD", "--", *specs)
+        return git_names(where, *base, rev, "--", *specs)
     except subprocess.CalledProcessError:
         return git_names(where, *base, "--cached", "--", *specs) + git_names(where, *base, "--", *specs)
 
@@ -352,16 +381,15 @@ def diff_path(field):
 
 
 def added_lines(top, names, cached, rev="HEAD"):
-    """{name: the new-file line numbers the commit adds} from one -U0 diff against HEAD
-    (the index with `cached`, the working tree without). `rev` names another commit to
-    compare the working tree with. None when the diff cannot be read, such as a repo with
-    no commits: the whole file counts then."""
+    """{name: the new-file line numbers that `rev` does not have} from one -U0 diff with it
+    (of the index with `cached`, of the working tree without). None when the diff cannot be
+    read, such as a repo with no commits: the whole file counts then."""
     if not names:
         return {}
     try:
         raw = run_git(top, "-c", "core.quotepath=off", "--literal-pathspecs", "diff", "-U0", "--no-color",
                       "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
-                      "--cached" if cached else rev, "--", *names).decode("utf-8", "replace")
+                      *compared_to(rev, cached), "--", *names).decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
         return None
     lineas, actual, in_header = {}, None, False
@@ -401,7 +429,7 @@ def index_texts(top, names, rev=""):
     return texts
 
 
-CommitFiles = namedtuple("CommitFiles", "top new tree index trees")
+CommitFiles = namedtuple("CommitFiles", "top new tree index trees parents")
 
 
 def commit_files(where, takes_index, tree_specs, adds, wanted):
@@ -410,27 +438,32 @@ def commit_files(where, takes_index, tree_specs, adds, wanted):
     files whose working copy the commit takes (-a, a named path, an add), `index` the
     staged ones. A name sits in one list only, the first of those three that has it.
     `wanted(path)` picks the files the caller checks. `trees` are the (folder, specs)
-    whose working-tree changes the commit takes. Raises when git cannot answer."""
-    top = git_top(where)
-    index, tree, new = [], [], []
+    whose working-tree changes the commit takes. `parents` are the commits it will follow
+    (see commit_parents); a file that is the same in one of them is in no list, since a merge
+    takes it as that parent has it. Raises when git cannot answer."""
+    top, parents = commit_parents(where)
+    index, new = [], []
     trees = [(where, tree_specs)] if tree_specs else []
     if takes_index:
-        index = git_names(top, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
-    if tree_specs:
-        tree = changed_names(where, tree_specs)
+        index = in_every([git_names(top, "diff", "--name-only", "--diff-filter=ACMR", "-z",
+                                    *compared_to(rev, cached=True)) for rev in parents])
     for add_where, tracked_only, specs in adds:
         if git_top(add_where) != top:
             continue
         trees.append((add_where, specs))
-        tree += changed_names(add_where, specs)
         if not tracked_only:
             new += git_names(add_where, "ls-files", "-o", "--exclude-standard", "--full-name", "-z", "--", *specs)
+
+    since = [[n for folder, specs in trees for n in changed_names(folder, specs, rev)] for rev in parents]
+    # The commit takes the working copy of all these, so what the index has of them is stale,
+    # also when the working copy is the same as in one parent and adds nothing.
+    replaced = set().union(*since)
 
     def pick(names, *taken):
         return [n for n in dict.fromkeys(names)
                 if wanted(os.path.join(top, n)) and not any(n in t for t in taken)]
 
     new = pick(new)
-    tree = pick(tree, new)
-    index = pick(index, new, tree)
-    return CommitFiles(top, new, tree, index, trees)
+    tree = pick(in_every(since), new)
+    index = pick(index, new, replaced)
+    return CommitFiles(top, new, tree, index, trees, parents)
