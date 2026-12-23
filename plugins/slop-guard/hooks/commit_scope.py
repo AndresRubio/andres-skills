@@ -442,30 +442,28 @@ def commit_files(where, takes_index, tree_specs, adds, wanted):
     (see commit_parents); a file that is the same in one of them is in no list, since a merge
     takes it as that parent has it. Raises when git cannot answer."""
     top, parents = commit_parents(where)
-
-    def changed(folder, specs):
-        return in_every([changed_names(folder, specs, rev) for rev in parents])
-
-    index, tree, new = [], [], []
+    index, new = [], []
     trees = [(where, tree_specs)] if tree_specs else []
     if takes_index:
         index = in_every([git_names(top, "diff", "--name-only", "--diff-filter=ACMR", "-z",
                                     *compared_to(rev, cached=True)) for rev in parents])
-    if tree_specs:
-        tree = changed(where, tree_specs)
     for add_where, tracked_only, specs in adds:
         if git_top(add_where) != top:
             continue
         trees.append((add_where, specs))
-        tree += changed(add_where, specs)
         if not tracked_only:
             new += git_names(add_where, "ls-files", "-o", "--exclude-standard", "--full-name", "-z", "--", *specs)
+
+    since = [[n for folder, specs in trees for n in changed_names(folder, specs, rev)] for rev in parents]
+    # The commit takes the working copy of all these, so what the index has of them is stale,
+    # also when the working copy is the same as in one parent and adds nothing.
+    replaced = set().union(*since)
 
     def pick(names, *taken):
         return [n for n in dict.fromkeys(names)
                 if wanted(os.path.join(top, n)) and not any(n in t for t in taken)]
 
     new = pick(new)
-    tree = pick(tree, new)
-    index = pick(index, new, tree)
+    tree = pick(in_every(since), new)
+    index = pick(index, new, replaced)
     return CommitFiles(top, new, tree, index, trees, parents)

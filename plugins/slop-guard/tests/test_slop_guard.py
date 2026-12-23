@@ -32,9 +32,9 @@ def run_hook(mode, payload, cwd):
     return subprocess.run([sys.executable, HOOK, mode], input=stdin, capture_output=True, text=True, cwd=cwd)
 
 
-def git(cwd, *args):
+def git(cwd, *args, check=True):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-                   cwd=cwd, check=True, capture_output=True)
+                   cwd=cwd, check=check, capture_output=True)
 
 
 class RepoTest(unittest.TestCase):
@@ -347,7 +347,7 @@ class MergeTest(CommitRepoTest):
     def merge(self, *branches, folder=None):
         """`git merge --no-commit`, which exits 1 when it stops at a conflict."""
         folder = folder or self.repo
-        subprocess.run(["git", "merge", "-q", "--no-commit", "--no-ff", *branches], cwd=folder, capture_output=True)
+        git(folder, "merge", "-q", "--no-commit", "--no-ff", *branches, check=False)
         path = subprocess.run(["git", "rev-parse", "--git-path", "MERGE_HEAD"], cwd=folder,
                               capture_output=True, text=True, check=True).stdout.strip()
         with open(os.path.join(folder, path), encoding="ascii") as f:
@@ -388,6 +388,15 @@ class MergeTest(CommitRepoTest):
         reason = self.decide('git commit -m "merge"')
         self.assertIn("theirs.py:5 [G1 strong]", reason)
         self.assertNotIn("theirs.py:3", reason)
+
+    def test_a_bad_resolution_replaced_by_the_command_no_longer_counts(self):
+        self.conflict()
+        for clean in ("mode = 1\n", "mode = 2\n", "mode = 3\n"):  # ours, theirs, neither
+            self.stage("shared.py", SWALLOW)
+            self.write("shared.py", clean)
+            self.assertIn("shared.py:3", self.decide('git commit -m "merge"'))
+            for command in ('git add shared.py && git commit -m "merge"', 'git commit -am "merge"'):
+                self.assertIsNone(self.decide(command), (clean, command))
 
     def test_a_resolution_that_keeps_both_sides_brings_no_new_lines(self):
         self.conflict(theirs="mode = 2\n" + SWALLOW)

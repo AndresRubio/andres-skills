@@ -286,9 +286,9 @@ class Post(unittest.TestCase):
         self.assertEqual("", post(ruta, "Write", {"content": texto}))
 
 
-def git(carpeta, *args):
+def git(carpeta, *args, check=True):
     subprocess.run(["git", "-C", carpeta, "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                   check=True, capture_output=True)
+                   check=check, capture_output=True)
 
 
 class CommitRepo(unittest.TestCase):
@@ -766,8 +766,7 @@ class CommitMerge(CommitRepo):
 
     def fusionar(self, *ramas):
         """`git merge --no-commit`, which exits 1 when it stops at a conflict."""
-        subprocess.run(["git", "-C", self.repo, "merge", "-q", "--no-commit", "--no-ff", *ramas],
-                       capture_output=True)
+        git(self.repo, "merge", "-q", "--no-commit", "--no-ff", *ramas, check=False)
         with open(os.path.join(self.repo, ".git", "MERGE_HEAD"), encoding="ascii") as f:
             self.assertEqual(len(ramas), len(f.read().split()))
 
@@ -806,6 +805,15 @@ class CommitMerge(CommitRepo):
         out = self.commit()
         self.assertIn("A second point", out)
         self.assertNotIn("The tool works", out)
+
+    def test_a_bad_resolution_replaced_by_the_command_no_longer_counts(self):
+        self.conflicto()
+        for limpio in ("Mode one.\n", "Mode two.\n", "Mode three.\n"):  # ours, theirs, neither
+            self.escribir("shared.md", self.MALO)
+            self.escribir("shared.md", limpio, stage=False)
+            self.assertIn("shared.md", self.commit())
+            for cmd in ('git add shared.md && git commit -m "merge"', 'git commit -am "merge"'):
+                self.assertEqual("", self.commit(cmd), (limpio, cmd))
 
     def test_a_resolution_that_keeps_both_sides_brings_no_new_writing(self):
         self.conflicto(suyo="Mode two -- theirs.\n")
