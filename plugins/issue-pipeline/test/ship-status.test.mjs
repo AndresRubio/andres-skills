@@ -198,6 +198,7 @@ test('CLI ship-status --post-missing parks and unlocks an issue whose attempt st
   assert.deepEqual(calls(), [COMMENTS, LABELS, POST, PARK, NO_GO, UNLOCK]);
   assert.deepEqual({ kind: parseMarker(body()).kind, run: parseMarker(body()).run }, { kind: 'blocked', run: RUN });
   assert.match(body(), /stopped with the lock held/);
+  assert.match(body(), /Only what it pushed is on its branch/);
 });
 
 test('CLI ship-status --post-missing says in its comment which tools the stopped session called last, and nothing else from its log', () => {
