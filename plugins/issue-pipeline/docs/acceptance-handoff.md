@@ -746,6 +746,19 @@ One cost is new to these notes. A fix run pushes after stage 7, after stage 8 an
 
 Where it stands: issues 52 and 53 and pull requests 54 and 55 are closed and their branches are deleted. `maxFixRounds` is back to the default of 3 (pull request 56). The tag `issue-pipeline--v0.3.15` was put on `15899d6` the same day, at the owner's word. Both sandboxes pin it (private pull request 57, public pull request 40), and a pass on each ran without errors (51453151992 and 51453159961).
 
+## Version 0.3.16
+
+Built on the branch `fix/one-push-per-fix-run` on 2026-12-24, for the cost that the 0.3.15 trial found. A fix run now pushes once, in step 11 of `fix.md`, so it starts one review. Stages 7 and 8 commit without pushing when fix mode runs them; a ship run pushes as before.
+
+Two things relied on the earlier pushes and changed with them:
+
+- A stop pushes whenever the branch has commits that GitHub lacks, and does not push again after step 11's push. It used to decide by whether the run had changed files outside `docs/pipeline/`.
+- A run counts its own work from the pull request's head on GitHub. It used to count from the local branch, which on a local run can hold commits that a dead session never pushed.
+
+The price is that a session that dies before its push loses the fix. The comment that the workflow then leaves on the issue says that only what was pushed is on the branch.
+
+Not yet run in Actions. Its trial has to show a fix run with one push and one review, and a stop in stage 7 or 8 that pushes what the run had committed.
+
 ## Conventions this work followed
 
 Git identity `AndresRubio <2109109+AndresRubio@users.noreply.github.com>`. On this machine the default SSH key for `github.com` belongs to another account; AndresRubio repositories push through the `github.com-personal` alias, which the clones already use. Commit messages and pull request bodies carry no attribution lines. Pull requests are merged by the owner, or by the session once the owner has said so in that session in their own message; without that the app's permission classifier refuses a merge. Commit message files go in the session scratchpad under a unique name, and their first line is checked in a call of its own before the commit, because two hooks in this repository can refuse a whole Bash command and a retry then commits a stale file.

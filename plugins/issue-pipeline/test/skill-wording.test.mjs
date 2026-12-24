@@ -142,8 +142,27 @@ test('fix mode merges its base through the merge commands, and aborts an open me
   assert.match(conflict, /To stop while the merge is open[^\n]*first run `node "\$PIPELINE" fix-merge-abort`[^\n]*Then run the stop procedure/);
   // A refusal over markers is not hard rule 7's failed command.
   assert.match(conflict, /conflict markers are left,[^\n]*that is no reason to stop/);
-  // The fixes are committed by then, so the stop procedure has to count commits as well.
-  assert.match(read('SKILL.md'), /only if this run changed files outside `docs\/pipeline\/`, whether uncommitted or in commits since FIX_BASE/);
+});
+
+// Every push to a pull request starts a paid review, and the next push cancels it.
+test('fix mode pushes once, at its end or at a stop', () => {
+  const count = (text, part) => text.split(part).length - 1;
+  const fix = read('stages/fix.md');
+  assert.equal(count(fix, 'git push'), 1);
+  for (const file of ['stages/01-isolate.md', 'stages/07-verify.md', 'stages/08-review.md']) {
+    const text = read(file);
+    assert.equal(count(text, 'git push'), count(text, 'In a ship run, also push: `git push origin "$BRANCH"`'), `${file}, which fix mode runs too, pushes in any mode`);
+  }
+  const steps = section(fix, 'Steps');
+  assert.match(step(steps, 10), /commit but never push, unless a stop procedure says so/);
+  // run-record can fail, and stage 8 has committed the rest by then.
+  assert.match(step(steps, 11), /If there is nothing to commit, push all the same/);
+  assert.match(section(fix, 'Automatic mode'), /in place of steps 11 and 12/);
+  // Until then the commits exist only here, so a stop pushes them, evidence.md's included. After
+  // step 11's push there is nothing left to push, and a stop must not start a second review.
+  assert.match(read('SKILL.md'), /In fix mode, make that commit and push only if HEAD has commits that `origin\/\$BRANCH` lacks, or there are uncommitted changes outside `docs\/pipeline\/`/);
+  // A dead run can leave unpushed commits in a local worktree. Nobody has reviewed them.
+  assert.match(fix, /FIX_BASE=`git rev-parse "origin\/\$BRANCH"`/);
 });
 
 test("a finding left after SDD's final review stops the run, and its ledger is saved before the workspace goes", () => {

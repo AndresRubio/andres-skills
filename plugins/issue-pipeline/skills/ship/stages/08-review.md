@@ -28,13 +28,13 @@ WT, BASE_SHA (in fix mode, set by `fix.md` step 9), `docs/pipeline/<KEY>/spec.md
    | Diff risk: `skip-marker` on a test file, `assertions-lost`, or a coverage threshold change | Critical |
    | Confession: anything else | Important |
 
-5. **Critical or Important findings:** fix them (test-first where behaviour changes), commit, push (`git push origin "$BRANCH"`), and repeat steps 1–4 on the new commits. At most 2 fix rounds. After a fix, re-run the commands in `checks.txt` and update the Commands table.
+5. **Critical or Important findings:** fix them (test-first where behaviour changes), commit, and repeat steps 1–4 on the new commits. In a ship run, also push: `git push origin "$BRANCH"`. At most 2 fix rounds. After a fix, re-run the commands in `checks.txt` and update the Commands table.
 6. Write the Standards, Spec and Confession reports (lightly cleaned), the classification and the rounds into evidence.md under "Self-review". Important findings left after round 2 go under "Known issues".
-7. Tick stage 8. Commit (`docs(pipeline): self-review for #<NUMBER>`) and push: `git push origin "$BRANCH"`.
+7. Tick stage 8. Commit (`docs(pipeline): self-review for #<NUMBER>`). In a ship run, also push: `git push origin "$BRANCH"`.
 
 ## Outputs
 
-evidence.md's Self-review and Known issues sections, committed and pushed.
+evidence.md's Self-review and Known issues sections, committed and, in a ship run, pushed.
 
 ## Automatic mode
 
