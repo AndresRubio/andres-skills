@@ -757,7 +757,24 @@ Two things relied on the earlier pushes and changed with them:
 
 The price is that a session that dies before its push loses the fix. The comment that the workflow then leaves on the issue says that only what was pushed is on the branch.
 
-Not yet run in Actions. Its trial has to show a fix run with one push and one review, and a stop in stage 7 or 8 that pushes what the run had committed.
+It was merged as `6b63157` (pull request 45) on 2026-12-25, and the trial below ran that commit.
+
+## The 0.3.16 trial on the private sandbox, 2026-12-25
+
+At the owner's word in the session, the private sandbox moved to the workflows of `main` of andres-skills (pull request 58). One throwaway pull request was made by hand from `3d76edb`, so that it conflicted with `main`: pull request 60, for issue 59. The issue asks for the library's six shelf codes and does not give them, so the first fix run had to stop and ask, and the reply let the second one finish.
+
+| What was checked | Run | Result |
+|---|---|---|
+| The fix run for the conflict | 51687613701 | merged `main`, wrote the evidence, fixed one finding of its own review, then stopped in stage 8 because the codes were missing. One push with its 4 commits, 2 seconds before the question on the issue; 0.96 dollars |
+| The review of that push | 51688050360 | `human-decision-needed` about the codes, with three more findings; 1.13 dollars |
+| The fix run after the owner's reply with six codes | 51688519626 | applied the reply and the three findings and ran to the end. One push with its 4 commits; 0.86 dollars |
+| The review of that push, and the pass after it | 51688992876, 51689245993 | `accepted`, 0.88 dollars, then `ready` |
+
+The trial cost 3.83 dollars. Each fix run started one review, and none was cancelled. GitHub's activity list for the branch shows the two pushes and no other after the branch was made.
+
+Not tried: a session that dies before its push.
+
+Where it stands: issue 59 and pull request 60 are closed and their branch is deleted. The tag `issue-pipeline--v0.3.16` was put on `6b63157` the same day, at the owner's word. Both sandboxes pin it (private pull request 61, public pull request 41), and a pass on each ran without errors (51855605074 and 51855609269).
 
 ## Conventions this work followed
 
