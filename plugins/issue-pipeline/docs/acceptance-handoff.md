@@ -757,9 +757,9 @@ Two things relied on the earlier pushes and changed with them:
 
 The price is that a session that dies before its push loses the fix. The comment that the workflow then leaves on the issue says that only what was pushed is on the branch.
 
-It was merged as `6b63157` (pull request 45) on 2026-12-25, and the trial below ran that commit.
+It was merged as `6b63157` (pull request 45) on 2026-12-24, and the trial below ran that commit.
 
-## The 0.3.16 trial on the private sandbox, 2026-12-25
+## The 0.3.16 trial on the private sandbox, 2026-12-24
 
 At the owner's word in the session, the private sandbox moved to the workflows of `main` of andres-skills (pull request 58). One throwaway pull request was made by hand from `3d76edb`, so that it conflicted with `main`: pull request 60, for issue 59. The issue asks for the library's six shelf codes and does not give them, so the first fix run had to stop and ask, and the reply let the second one finish.
 
@@ -774,7 +774,7 @@ The trial cost 3.83 dollars. Each fix run started one review, and none was cance
 
 Not tried: a session that dies before its push.
 
-Where it stands: issue 59 and pull request 60 are closed and their branch is deleted. The tag `issue-pipeline--v0.3.16` was put on `6b63157` the same day, at the owner's word. Both sandboxes pin it (private pull request 61, public pull request 41), and a pass on each ran without errors (51855605074 and 51855609269).
+Where it stands: issue 59 and pull request 60 are closed and their branch is deleted. The tag `issue-pipeline--v0.3.16` was put on `6b63157` on 2026-12-25, at the owner's word. Both sandboxes pin it (private pull request 61, public pull request 41), and a pass on each ran without errors (51855605074 and 51855609269).
 
 ## Conventions this work followed
 
