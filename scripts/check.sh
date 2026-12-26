@@ -1,13 +1,14 @@
 #!/bin/sh
 # The repository's check, run by the check-gate mod after a turn that changed code and by
 # .githooks/pre-commit before a commit. It runs only the checks the current changes
-# need: `npm run check` in plugins/issue-pipeline when that folder changed,
-# scripts/check-mods.sh for each mod folder that changed, scripts/check-skills.py for
-# each skill folder that changed, and the widgets' tests when anything under widgets/
-# changed. A change to check-mods.sh or to a workflow other than widgets.yml runs every
-# mod's check; a change to check-skills.py or its tests runs those tests and every skill's
-# check. A change to the root README.md runs those as well as the widgets' tests, since
-# skills and widgets both check their rows in it. With nothing changed it ends at once.
+# need: `npm run check` in each plugin folder that has its own package.json (issue-pipeline,
+# autoclean) and changed, scripts/check-mods.sh for each other plugin folder that
+# changed, scripts/check-skills.py for each skill folder that changed, and the widgets'
+# tests when anything under widgets/ changed. A change to check-mods.sh or to a workflow
+# other than widgets.yml runs every mod's check; a change to check-skills.py or its tests
+# runs those tests and every skill's check. A change to the root README.md runs those as
+# well as the widgets' tests, since skills and widgets both check their rows in it. With
+# nothing changed it ends at once.
 #   scripts/check.sh          checks what differs from origin/main plus the working tree
 #   scripts/check.sh --all    runs every check
 # Any other argument stops it with exit 2 before anything runs.
@@ -36,27 +37,35 @@ changed() {
   } | sort -u
 }
 
-pipeline=0
+selfchecked=''
 mods=''
 mods_all=0
 skills=''
 skills_all=0
 widgets=0
 if [ "$all" -eq 1 ]; then
-  pipeline=1
+  for pkg in plugins/*/package.json; do
+    [ -f "$pkg" ] || continue
+    name=${pkg#plugins/}
+    selfchecked="$selfchecked ${name%%/*}"
+  done
   mods_all=1
   skills_all=1
   widgets=1
 else
   for f in $(changed); do
     case $f in
-      plugins/issue-pipeline/*) pipeline=1 ;;
       plugins/*/*)
         mod=${f#plugins/}
         mod=${mod%%/*}
         # A folder that is gone (a renamed or removed mod) has nothing to check.
         [ -d "plugins/$mod" ] || continue
-        case " $mods " in *" $mod "*) ;; *) mods="$mods $mod" ;; esac
+        # A folder with its own package.json checks itself; any other is a mod.
+        if [ -f "plugins/$mod/package.json" ]; then
+          case " $selfchecked " in *" $mod "*) ;; *) selfchecked="$selfchecked $mod" ;; esac
+        else
+          case " $mods " in *" $mod "*) ;; *) mods="$mods $mod" ;; esac
+        fi
         ;;
       skills/*/*)
         skill=${f#skills/}
@@ -86,7 +95,9 @@ step() {
   fi
 }
 
-[ "$pipeline" -eq 1 ] && step "npm run check (plugins/issue-pipeline)" "cd plugins/issue-pipeline && npm run --silent check"
+for name in $selfchecked; do
+  step "npm run check (plugins/$name)" "cd plugins/$name && npm run --silent check"
+done
 if [ "$mods_all" -eq 1 ]; then
   step "scripts/check-mods.sh" "scripts/check-mods.sh"
 elif [ -n "$mods" ]; then

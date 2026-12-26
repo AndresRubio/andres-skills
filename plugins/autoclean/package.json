@@ -1,0 +1,11 @@
+{
+  "name": "autoclean",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --import ./test/helpers/clean-env.mjs --test --test-reporter=spec \"test/**/*.test.mjs\"",
+    "check": "npm test && claude plugin validate . --strict"
+  }
+}
