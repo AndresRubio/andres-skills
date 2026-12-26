@@ -61,7 +61,7 @@ The second run ended `abandoned` after 38 seconds and about $0.20. This time the
 
 Both failed runs ended with "cherry-pick conflict" rather than a branch with `unused_helper` alone. The `_old_format` and `unused_helper` functions sit next to each other in `core.py`, so the `unused_helper` commit's diff context includes lines that only exist after `_old_format` is gone. When the rebuild dropped the `_old_format` commit, the `unused_helper` commit could not be applied to the base, and the spec says a cherry-pick conflict abandons the run. The code does what the spec says here, so this run changed nothing about it. It does mean that one failed review can throw away every other removal near it in the same file.
 
-The rebuild was changed after this acceptance, in commit 327dc0d. A commit that no longer applies once the failed ones are dropped is now dropped as well and is not recorded in state, so the next run tries it again, and the other commits go on to the pull request. In the first two runs above, the `unused_helper` commit would have been dropped this way and tried again in the next run, instead of the run ending on a conflict.
+The rebuild was changed after this acceptance, in commit 4984eaf. A commit that no longer applies once the failed ones are dropped is now dropped as well and is not recorded in state, so the next run tries it again, and the other commits go on to the pull request. In the first two runs above, the `unused_helper` commit would have been dropped this way and tried again in the next run, instead of the run ending on a conflict.
 
 ## Cost
 
