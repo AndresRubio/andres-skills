@@ -4,6 +4,9 @@ import { aggregate, formatTable } from '../skills/ship/scripts/lib/metrics.mjs';
 import { collectRows } from '../skills/ship/scripts/lib/metrics-run.mjs';
 import { formatScoreBody } from '../skills/ship/scripts/lib/score.mjs';
 import { formatVerdictBody } from '../skills/ship/scripts/lib/verdict.mjs';
+import { formatPostmergeBody } from '../skills/ship/scripts/lib/postmerge.mjs';
+import { formatMarker } from '../skills/ship/scripts/lib/marker.mjs';
+import { normalizeComments } from '../skills/ship/scripts/lib/github.mjs';
 import { runCli } from './helpers/cli.mjs';
 import { fakeGh } from './helpers/fake-gh.mjs';
 
@@ -44,8 +47,8 @@ test('aggregate of nothing is nulls, not an error', () => {
 
 test('formatTable prints one row per repo and n/a for nulls', () => {
   const t = formatTable('o/r', aggregate(rows));
-  assert.match(t, /^\| Repo \| Runs \| Ready rate \| Median \$ per ready PR \| Median min lock to ready \| Fix runs per PR \| Needed a decision \| Task compliance \| Review quality \| Cache-write share \| Subagent cost share \| Median context peak \|$/m);
-  assert.match(t, /^\| o\/r \| 4 \| 50% \| \$3\.50 \| 45 \| 0\.25 \| 25% \| 1\.00 \(1\) \| 0\.50 \(1\) \| 20% \| 25% \| 50k \|$/m);
+  assert.match(t, /^\| Repo \| Runs \| Ready rate \| Median \$ per ready PR \| Median min lock to ready \| Fix runs per PR \| Needed a decision \| Task compliance \| Review quality \| Post-merge defects \| Cache-write share \| Subagent cost share \| Median context peak \|$/m);
+  assert.match(t, /^\| o\/r \| 4 \| 50% \| \$3\.50 \| 45 \| 0\.25 \| 25% \| 1\.00 \(1\) \| 0\.50 \(1\) \| n\/a \| 20% \| 25% \| 50k \|$/m);
   assert.match(formatTable('o/r', aggregate([])), /\| o\/r \| 0 \| n\/a \|/);
 });
 
@@ -150,11 +153,11 @@ test('CLI metrics prints JSON, or one table per repo with --table, from the GitH
   const sha = 'a'.repeat(40);
   const runJson = Buffer.from(JSON.stringify({ version: 1, runs: [run('ship', '2026-10-20T10:00:00Z', 2)] })).toString('base64');
   const dir = fakeGh({
-    'pr list --repo o/r --state all --limit 500 --json number,headRefName,headRefOid,isCrossRepository,state,createdAt,closedAt,mergedAt,body': [
+    'pr list --repo o/r --state all --limit 500 --json number,headRefName,headRefOid,isCrossRepository,state,createdAt,closedAt,mergedAt,mergeCommit,body': [
       { number: 11, headRefName: 'pipeline/1-a', headRefOid: sha, isCrossRepository: false, state: 'MERGED', createdAt: '2026-10-20T09:00:00Z', closedAt: '2026-10-20T12:00:00Z', mergedAt: '2026-10-20T12:00:00Z', body: 'Fixes #1' },
     ],
     // The narrowed query is served different data (nothing), so the --since call is proven to send --search.
-    'pr list --repo o/r --state all --limit 500 --search created:>=2026-10-01 --json number,headRefName,headRefOid,isCrossRepository,state,createdAt,closedAt,mergedAt,body': [],
+    'pr list --repo o/r --state all --limit 500 --search created:>=2026-10-01 --json number,headRefName,headRefOid,isCrossRepository,state,createdAt,closedAt,mergedAt,mergeCommit,body': [],
     [`api repos/o/r/contents/docs/pipeline/1/run.json?ref=${sha}`]: { content: runJson },
     'api --paginate --slurp repos/o/r/issues/11/comments': [[]],
     'api --paginate --slurp repos/o/r/issues/1/comments': [[]],
@@ -261,4 +264,43 @@ test('the context peak prints as 999, 1k and 1.0M at the boundaries', () => {
   assert.equal(cell(1000), '1k');
   assert.equal(cell(1_000_000), '1.0M');
   assert.equal(cell(50_000), '50k');
+});
+
+// One merged pull request with the given post-merge comments, as collectRows sees it.
+const MERGE = 'c'.repeat(40);
+let commentId = 1;
+const postmerge = (over = {}, { login = 'claude[bot]', association = 'NONE' } = {}) => normalizeComments([{
+  id: commentId++, user: { login }, author_association: association, created_at: '2026-12-21T10:00:00Z',
+  body: formatPostmergeBody({ marker: formatMarker('postmerge', { run: 'local' }), mergeCommit: MERGE, head: 'a'.repeat(40), verdict: 'accepted', ...over }),
+}])[0];
+const defect = (severity) => ({ file: 'a.ts', line: 1, severity, kind: 'judgment', problem: 'p', impact: 'i', correction: 'c' });
+const mergedRow = (comments, over = {}) => collectRows('o/r', {}, baseDeps([pr(1, '2026-12-20T09:00:00Z', { state: 'MERGED', mergedAt: '2026-12-21T09:00:00Z', mergeCommit: { oid: MERGE }, ...over })], { prComments: () => comments }))[0];
+
+test('collectRows adds the newest post-merge counts for the merge commit, and marks a merge that was dropped', () => {
+  const figures = (...args) => { const r = mergedRow(...args); return [r.postmerge, r.postmergeDropped]; };
+  const failed = () => postmerge({ reason: 'the install failed' });
+  assert.deepEqual(figures([]), [null, false]);
+  assert.deepEqual(figures([postmerge({ findings: [defect('Critical'), defect('Minor')] })]), [{ Critical: 1, Important: 0, Minor: 1 }, false]);
+  assert.deepEqual(figures([postmerge({ findings: [defect('Critical')] }), postmerge()]), [{ Critical: 0, Important: 0, Minor: 0 }, false]);
+  assert.deepEqual(figures([failed()]), [null, false], 'one failure still has its retry');
+  assert.deepEqual(figures([failed(), failed()]), [null, true]);
+  assert.deepEqual(figures([failed(), postmerge()]), [{ Critical: 0, Important: 0, Minor: 0 }, false], 'a good retry counts');
+  assert.deepEqual(figures([postmerge({ mergeCommit: 'd'.repeat(40) })]), [null, false], 'another merge commit');
+  assert.deepEqual(figures([postmerge({}, { login: 'helper', association: 'COLLABORATOR' })]), [null, false], 'not a verdict author');
+  assert.deepEqual(figures([postmerge()], { state: 'OPEN', mergedAt: null, mergeCommit: null }), [null, false], 'not merged');
+});
+
+test('aggregate and the table give the share of reviewed merges with a Critical or Important finding, and the dropped ones when there are any', () => {
+  const row = (postmergeCounts, postmergeDropped = false) => ({ key: '1', pr: { number: 1 }, runs: [], decision: false, score: null, postmerge: postmergeCounts, postmergeDropped });
+  const counts = (Critical, Important, Minor) => ({ Critical, Important, Minor });
+  const cell = (rows_) => formatTable('o/r', aggregate(rows_)).split('\n')[2].split(' | ')[9];
+  const reviewed = [row(counts(1, 0, 0)), row(counts(0, 0, 3)), row(counts(0, 0, 0)), row(counts(0, 0, 0))];
+  const s = aggregate([...reviewed, row(null)]);
+  assert.deepEqual([s.postmergeReviewed, s.postmergeDefectShare, s.postmergeDropped], [4, 0.25, 0]);
+  assert.equal(cell(reviewed), '25% (4)');
+  assert.equal(cell([...reviewed, row(null, true)]), '25% (4), 1 dropped');
+  assert.equal(cell([row(null, true), row(null, true)]), 'n/a, 2 dropped');
+  assert.equal(cell([]), 'n/a');
+  assert.equal(aggregate([row(counts(0, 1, 0)), row(counts(2, 1, 0))]).postmergeDefectShare, 1);
+  for (const odd of ['x', [], { Critical: 'many' }, 5]) assert.doesNotThrow(() => formatTable('o/r', aggregate([row(odd)])));
 });

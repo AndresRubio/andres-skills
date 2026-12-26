@@ -1,5 +1,4 @@
-// Shared by skill-structure.test.mjs and skill-wording.test.mjs: where the ship skill lives and
-// how to read it.
+// Shared by the tests that read the ship skill: where it lives and how to read it.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,8 +15,3 @@ export function markdownFiles(dir = SKILL_DIR) {
     return name.endsWith('.md') ? [full] : [];
   });
 }
-
-// The text under `## <heading>`, up to the next ## heading.
-export const section = (text, heading) => text.split(`## ${heading}`)[1]?.split('\n## ')[0] ?? '';
-// A top-level numbered step, up to the next one, a heading, or the end of the text.
-export const step = (text, n) => text.match(new RegExp(`^${n}\\. [\\s\\S]*?(?=^\\d+\\. |^#|(?![\\s\\S]))`, 'm'))?.[0] ?? '';

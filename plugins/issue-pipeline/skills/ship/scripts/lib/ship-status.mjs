@@ -164,7 +164,7 @@ export function stoppedBody(marker, run, trace = null) {
   return [
     marker,
     '',
-    `The run stopped with the lock held: the session took the lock and ended without a report, a question or a stop comment, so no result was posted.${log} Whatever it committed is still on its branch, if it pushed one.`,
+    `The run stopped with the lock held: the session took the lock and ended without a report, a question or a stop comment, so no result was posted.${log} Only what it pushed is on its branch.`,
     ...traceLines(trace),
     '',
     'The lock is released. Reply here to start a new run.',

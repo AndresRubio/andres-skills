@@ -286,14 +286,13 @@ class Post(unittest.TestCase):
         self.assertEqual("", post(ruta, "Write", {"content": texto}))
 
 
-def git(carpeta, *args):
+def git(carpeta, *args, check=True):
     subprocess.run(["git", "-C", carpeta, "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                   check=True, capture_output=True)
+                   check=check, capture_output=True)
 
 
-class CommitStagedFiles(unittest.TestCase):
-    """A commit is denied while a staged prose file has a tell. The hook reads the index
-    (`git show :name`), and the working tree only for -a/--all."""
+class CommitRepo(unittest.TestCase):
+    """A repository, and the commit hook's answer to a command run in it."""
 
     MALO = "Intro.\n\nThe tool works -- mostly.\n"
     BUENO = "Intro.\n\nThe tool works, mostly.\n"
@@ -314,6 +313,11 @@ class CommitStagedFiles(unittest.TestCase):
     def commit(self, cmd='git commit -q -m "add notes"', cwd=None):
         payload = {"tool_input": {"command": cmd}, "cwd": cwd or self.repo}
         return salida(hc.mode_commit, payload)
+
+
+class CommitStagedFiles(CommitRepo):
+    """A commit is denied while a staged prose file has a tell. The hook reads the index
+    (`git show :name`), and the working tree only for -a/--all."""
 
     def test_a_staged_doc_with_a_dash_is_denied(self):
         self.escribir("docs/notes.md", self.MALO)
@@ -739,6 +743,118 @@ class CommitStagedFiles(unittest.TestCase):
     def test_an_unscannable_command_still_checks_what_is_staged(self):
         self.escribir("notes.md", self.MALO)
         self.assertIn("deny", self.commit('git commit -m "x'))
+
+
+class CommitMerge(CommitRepo):
+    """A merge that waits to be committed. What a branch already committed is not new
+    writing; what the resolution writes is."""
+
+    def setUp(self):
+        super().setUp()
+        self.guardar({"shared.md": "Mode zero.\n"})
+
+    def guardar(self, archivos):
+        for nombre, texto in archivos.items():
+            self.escribir(nombre, texto)
+        git(self.repo, "commit", "-q", "-m", "work")
+
+    def rama(self, nombre, archivos):
+        """A branch off the current commit, with one commit that writes these files."""
+        git(self.repo, "checkout", "-q", "-b", nombre)
+        self.guardar(archivos)
+        git(self.repo, "checkout", "-q", "-")
+
+    def fusionar(self, *ramas):
+        """`git merge --no-commit`, which exits 1 when it stops at a conflict."""
+        git(self.repo, "merge", "-q", "--no-commit", "--no-ff", *ramas, check=False)
+        with open(os.path.join(self.repo, ".git", "MERGE_HEAD"), encoding="ascii") as f:
+            self.assertEqual(len(ramas), len(f.read().split()))
+
+    def conflicto(self, suyo="Mode two.\n"):
+        """A merge stopped at shared.md, whose other side also brings a file with a tell."""
+        self.rama("other", {"theirs.md": self.MALO, "shared.md": suyo})
+        self.guardar({"shared.md": "Mode one.\n"})
+        self.fusionar("other")
+
+    def test_what_the_other_branch_committed_passes(self):
+        self.conflicto()
+        self.escribir("shared.md", "Mode three.\n")
+        self.assertEqual("", self.commit())
+
+    def test_a_resolution_staged_by_the_command_passes_too(self):
+        self.conflicto()
+        self.escribir("shared.md", "Mode three.\n", stage=False)
+        for cmd in ('git add shared.md && git commit -m "merge"', 'git add -A && git commit -m "merge"',
+                    'git commit -am "merge"'):
+            self.assertEqual("", self.commit(cmd), cmd)
+
+    def test_a_tell_the_resolution_writes_is_denied(self):
+        self.conflicto()
+        self.escribir("shared.md", "Mode three -- the new one.\n", stage=False)
+        for cmd in ('git add shared.md && git commit -m "merge"', 'git commit -am "merge"'):
+            out = self.commit(cmd)
+            self.assertIn("Mode three", out)
+            self.assertNotIn("theirs.md", out)
+        git(self.repo, "add", "shared.md")
+        self.assertIn("Mode three", self.commit())
+
+    def test_a_tell_added_to_a_file_the_other_branch_brought_is_denied(self):
+        self.conflicto()
+        self.escribir("shared.md", "Mode three.\n")
+        self.escribir("theirs.md", self.MALO + "\nA second point -- also new.\n")
+        out = self.commit()
+        self.assertIn("A second point", out)
+        self.assertNotIn("The tool works", out)
+
+    def test_a_bad_resolution_replaced_by_the_command_no_longer_counts(self):
+        self.conflicto()
+        for limpio in ("Mode one.\n", "Mode two.\n", "Mode three.\n"):  # ours, theirs, neither
+            self.escribir("shared.md", self.MALO)
+            self.escribir("shared.md", limpio, stage=False)
+            self.assertIn("shared.md", self.commit())
+            for cmd in ('git add shared.md && git commit -m "merge"', 'git commit -am "merge"'):
+                self.assertEqual("", self.commit(cmd), (limpio, cmd))
+
+    def test_a_resolution_that_keeps_both_sides_brings_no_new_writing(self):
+        self.conflicto(suyo="Mode two -- theirs.\n")
+        self.escribir("shared.md", "Mode one.\nMode two -- theirs.\n")
+        self.assertEqual("", self.commit())
+
+    def test_a_bold_label_list_the_other_branch_committed_passes(self):
+        self.rama("other", {"theirs.md": "".join(f"- **Label {k}:** text\n" for k in range(3))})
+        self.guardar({"ours.md": self.BUENO})
+        self.fusionar("other")
+        self.assertEqual("", self.commit())
+
+    def test_every_branch_of_an_octopus_merge_counts(self):
+        self.rama("one", {"one.md": self.MALO})
+        self.rama("two", {"two.md": self.MALO})
+        self.guardar({"ours.md": self.BUENO})
+        self.fusionar("one", "two")
+        self.assertEqual("", self.commit())
+        self.escribir("ours.md", self.BUENO + "\nA second point -- also new.\n")
+        out = self.commit()
+        self.assertIn("A second point", out)
+        self.assertNotIn("The tool works", out)
+
+    def test_a_line_that_followed_our_rename_is_not_new_writing(self):
+        texto = "".join(f"Line {k}.\n" for k in range(10))
+        self.guardar({"before.md": texto})
+        self.rama("other", {"before.md": texto + "The tool works -- mostly.\n"})
+        git(self.repo, "mv", "before.md", "after.md")
+        git(self.repo, "commit", "-q", "-m", "rename")
+        self.fusionar("other")
+        self.assertEqual("", self.commit())
+
+    def test_a_line_of_theirs_whose_code_span_changed_is_not_new_writing(self):
+        self.conflicto(suyo="`old-name` -- the command.\n")
+        self.escribir("shared.md", "`new-name` -- the command.\n")
+        self.assertEqual("", self.commit())
+
+    def test_a_line_another_branch_has_counts_when_no_merge_waits(self):
+        self.rama("other", {"theirs.md": self.MALO})
+        git(self.repo, "checkout", "other", "--", "theirs.md")
+        self.assertIn("theirs.md", self.commit())
 
 
 class FileMode(unittest.TestCase):

@@ -3,6 +3,7 @@ import { isPipelineBranch, keyFromBranch } from './naming.mjs';
 import { issueNumberFromBody } from './ready.mjs';
 import { isVerdictAuthor, parseVerdictBody } from './verdict.mjs';
 import { latestScore } from './score.mjs';
+import { notReviewable, postmergeState } from './postmerge.mjs';
 
 export const PR_LIMIT = 500;
 
@@ -10,7 +11,7 @@ export function realMetricsDeps(repo) {
   return {
     // gh pr list returns newest first. `gh pr list --search` works together with `--state all`, so a --since date
     // narrows the query on the server and the 500-PR window starts at that date instead of today.
-    listPrs: ({ since } = {}) => ghJson(['pr', 'list', '--repo', repo, '--state', 'all', '--limit', String(PR_LIMIT), ...(since ? ['--search', `created:>=${since}`] : []), '--json', 'number,headRefName,headRefOid,isCrossRepository,state,createdAt,closedAt,mergedAt,body']),
+    listPrs: ({ since } = {}) => ghJson(['pr', 'list', '--repo', repo, '--state', 'all', '--limit', String(PR_LIMIT), ...(since ? ['--search', `created:>=${since}`] : []), '--json', 'number,headRefName,headRefOid,isCrossRepository,state,createdAt,closedAt,mergedAt,mergeCommit,body']),
     // The contents API reads a merged or closed PR's head by sha, even after its branch is deleted.
     runJson: (sha, key) => fetchRunJson(repo, sha, key),
     prComments: (n) => fetchPrComments(repo, n),
@@ -64,12 +65,15 @@ export function collectRows(repo, { since } = {}, deps = realMetricsDeps(repo)) 
       const decision = !failed && (asked(issueComments) || asked(prComments)
         || prComments.some((c) => isPipeline(c, 'verdict') && isVerdictAuthor(c) && parseVerdictBody(c.body)?.verdict === 'human-decision-needed'));
       const score = failed ? null : latestScore(prComments);
+      const landed = notReviewable(p) === null ? postmergeState(prComments, p.mergeCommit.oid) : null;
       return {
         key,
         pr: { number: p.number, readyAt, mergedAt: p.mergedAt ?? null, closedAt: p.state === 'CLOSED' ? (p.closedAt ?? null) : null },
         runs,
         decision,
         score: score && { taskCompliance: score.taskCompliance, reviewQuality: score.reviewQuality },
+        postmerge: landed?.review?.counts ?? null,
+        postmergeDropped: landed?.dropped ?? false,
       };
     });
   return Object.assign(rows, { truncated, skipped, errors });

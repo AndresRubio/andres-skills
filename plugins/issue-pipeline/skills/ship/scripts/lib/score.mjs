@@ -1,5 +1,6 @@
 // Sampled scoring (spec §7.5, D19). Informs, never blocks.
 import { parseMarker } from './marker.mjs';
+import { cleanLine, hiddenTag, readHiddenTag } from './comment-tag.mjs';
 
 export const TASK_COMPLIANCE = Object.freeze(['compliant', 'partial', 'non_compliant']);
 export const REVIEW_QUALITY = Object.freeze(['actionable', 'vague', 'empty_or_noise']);
@@ -15,42 +16,31 @@ export function validateScore(s) {
   if (typeof s.reasons?.taskCompliance !== 'string' || typeof s.reasons?.reviewQuality !== 'string') throw new Error('reasons.taskCompliance and reasons.reviewQuality must be strings');
 }
 
-// A reason is model-written text that lands in a visible bullet: one line, and no comment opener,
-// so it cannot start a second score tag that the parser would take for the real one.
-const cleanReason = (r) => r.replace(/[\r\n]+/g, ' ').replace(/<!--/g, '<!-\u200b-');
-
 export function formatScoreBody({ marker, head, score, model = null }) {
   validateScore(score);
-  const reasons = { taskCompliance: cleanReason(score.reasons.taskCompliance), reviewQuality: cleanReason(score.reasons.reviewQuality) };
+  const reasons = { taskCompliance: cleanLine(score.reasons.taskCompliance), reviewQuality: cleanLine(score.reasons.reviewQuality) };
   // The model name is text from the scorer session's command line: cleaned the same way, so it cannot
   // open a second tag either.
-  const cleanModel = model === null || model === undefined ? null : cleanReason(String(model));
-  const data = JSON.stringify({ head, taskCompliance: score.taskCompliance, reviewQuality: score.reviewQuality, reasons, model: cleanModel }).replace(/-->/g, '--\\u003e');
+  const cleanModel = model === null || model === undefined ? null : cleanLine(model);
+  const data = { head, taskCompliance: score.taskCompliance, reviewQuality: score.reviewQuality, reasons, model: cleanModel };
   return [
     marker, '',
     `**Score** at head \`${head.slice(0, 7)}\`: sampled 1 in 4. It informs and blocks nothing.`, '',
     `- Task compliance: \`${score.taskCompliance}\`. ${reasons.taskCompliance}`,
     `- Review quality: \`${score.reviewQuality}\`. ${reasons.reviewQuality}`, '',
-    `<!-- ${TAG} ${data} -->`,
+    hiddenTag(TAG, data),
   ].join('\n');
 }
 
-// Linear: the tag is the last one in the body, closed by ` -->` at the very end. No regex backtracking.
 export function parseScoreBody(body) {
   if (parseMarker(body)?.kind !== 'score') return null;
-  const text = String(body).trimEnd();
-  const open = `<!-- ${TAG} `;
-  const start = text.lastIndexOf(open);
-  if (start === -1 || !text.endsWith(' -->')) return null;
-  const json = text.slice(start + open.length, text.length - 4);
-  if (!json.startsWith('{') || !json.endsWith('}')) return null;
+  const data = readHiddenTag(TAG, body);
   try {
-    const data = JSON.parse(json);
     validateScore(data);
-    return { head: data.head, taskCompliance: data.taskCompliance, reviewQuality: data.reviewQuality, reasons: data.reasons, model: data.model ?? null };
   } catch {
     return null;
   }
+  return { head: data.head, taskCompliance: data.taskCompliance, reviewQuality: data.reviewQuality, reasons: data.reasons, model: data.model ?? null };
 }
 
 export function latestScore(comments) {

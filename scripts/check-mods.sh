@@ -64,7 +64,8 @@ for dir in $dirs; do
     fi
   fi
 
-  if grep -rnE '@ts-(ignore|nocheck|expect-error)' "$dir/hooks" "$dir/tests" 2>/dev/null; then
+  # Rule 3 is about TypeScript mods. A Python mod may name these comments in its rules.
+  if [ "$kind" = module ] && grep -rnE '@ts-(ignore|nocheck|expect-error)' "$dir/hooks" "$dir/tests" 2>/dev/null; then
     echo "$name: FAILED, a @ts- comment turns off type checking (docs/mods.md, rule 3)"
     failed="$failed $name"
     continue

@@ -7,8 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { trimOutput, logContent, nextLogPath, isRunDir } from '../skills/ship/scripts/lib/trim.mjs';
 import { markerContent } from '../skills/ship/scripts/lib/session.mjs';
 import { tempDir } from './helpers/git.mjs';
+import { growsLinearly } from './helpers/growth.mjs';
 
 const HOOK = fileURLToPath(new URL('../hooks/trim.mjs', import.meta.url));
+const HOOKS = JSON.parse(readFileSync(new URL('../hooks/hooks.json', import.meta.url), 'utf8')).hooks;
+const HOOK_TIMEOUT_MS = 1000 * HOOKS.PostToolUse.find((h) => h.matcher === 'Bash').hooks[0].timeout;
 const many = (n, f = (i) => `ok ${i}`) => Array.from({ length: n }, (_, i) => f(i + 1)).join('\n');
 
 test('trimOutput leaves 4 KB alone and trims more to the matching lines and the last 40', () => {
@@ -112,41 +115,50 @@ test('hook: bad stdin or a non-object tool_response never fails the command', ()
   }
 });
 
-test('a 5 MB stdout trims in well under a second, in the library and through the hook', () => {
+test('trimOutput takes linear time on every shape of output', () => {
+  const lines = (line) => (size) => line.repeat(Math.ceil(size / line.length));
+  const shapes = {
+    'plain lines': lines('ok 1 ..........\n'),
+    'matching lines': lines('error 1\n'),
+    // The last 40 lines are shown without a search, so the huge line needs more than that after it.
+    'one huge line': (size) => `${'x'.repeat(size)}${'\nok'.repeat(50)}`,
+    'empty lines': (size) => '\n'.repeat(size),
+  };
+  for (const [name, shape] of Object.entries(shapes)) {
+    const inputs = new Map([50_000, 200_000].map((size) => [size, shape(size)]));
+    const { ok, small, big } = growsLinearly((size) => trimOutput({ stdout: inputs.get(size), stderr: '' }, { logPath: '/l/1.log' }), 50_000);
+    assert.ok(ok, `${name}: ${small} ms for 50 KB, ${big} ms for 200 KB`);
+  }
+});
+
+test('a 5 MB stdout trims in the library and through the hook', () => {
   const stdout = many(250000, (i) => `line ${i} ${'.'.repeat(10)}${i % 5000 === 0 ? ' error' : ''}`); // about 5 MB
   assert.ok(stdout.length > 4.5 * 1024 * 1024);
-  let t = performance.now();
   const r = trimOutput({ stdout, stderr: '' }, { logPath: '/l/1.log' });
-  assert.ok(performance.now() - t < 1000, 'trimOutput took too long');
   assert.equal(r.stdout.split('\n').length, 1 + 49 + 1 + 40); // 50 error lines, the last one in the tail
-  // One huge line and a wall of empty lines are the other linear-time shapes.
-  t = performance.now();
+  // One huge line and a wall of empty lines.
   assert.ok(trimOutput({ stdout: 'x'.repeat(5 * 1024 * 1024), stderr: '' }, { logPath: '/l/1.log' }));
   assert.ok(trimOutput({ stdout: '\n'.repeat(5 * 1024 * 1024), stderr: '' }, { logPath: '/l/1.log' }));
-  assert.ok(performance.now() - t < 1000, 'long line or blank lines took too long');
 
   const { home, runDir } = setup();
-  t = performance.now();
+  const t = performance.now();
   const h = runHook({ home, env: { ISSUE_PIPELINE_TRIM: '1' }, response: { stdout, stderr: '', interrupted: false, isImage: false } });
-  assert.ok(performance.now() - t < 1500, 'hook took too long');
+  assert.ok(performance.now() - t < HOOK_TIMEOUT_MS, 'the hook took longer than its timeout');
   assert.equal(h.code, 0);
   assert.equal(readFileSync(path.join(runDir, 'logs', '1.log'), 'utf8'), stdout);
   assert.ok(JSON.parse(h.stdout).hookSpecificOutput.updatedToolOutput.stdout.length < 8000);
 });
 
 test('hooks.json runs trim.mjs as a PostToolUse hook on Bash next to the guard', () => {
-  const cfg = JSON.parse(readFileSync(new URL('../hooks/hooks.json', import.meta.url), 'utf8'));
-  const post = cfg.hooks.PostToolUse.find((h) => h.matcher === 'Bash');
+  const post = HOOKS.PostToolUse.find((h) => h.matcher === 'Bash');
   assert.ok(post.hooks[0].command.includes('${CLAUDE_PLUGIN_ROOT}/hooks/trim.mjs'));
-  assert.ok(cfg.hooks.PreToolUse.find((h) => h.matcher === 'Bash').hooks[0].command.includes('guard.mjs'));
-  assert.equal(cfg.hooks.PreToolUse.find((h) => h.matcher === 'Bash').hooks[0].timeout, 10);
+  assert.ok(HOOKS.PreToolUse.find((h) => h.matcher === 'Bash').hooks[0].command.includes('guard.mjs'));
+  assert.equal(HOOKS.PreToolUse.find((h) => h.matcher === 'Bash').hooks[0].timeout, 10);
 });
 
 test('trimOutput lists at most 200 matching lines and counts the rest', () => {
   const stdout = many(100000, (i) => `error ${i}`);
-  const t = performance.now();
   const r = trimOutput({ stdout, stderr: '' }, { logPath: '/l/1.log' });
-  assert.ok(performance.now() - t < 1000);
   const lines = r.stdout.split('\n');
   assert.equal(lines.length, 1 + 200 + 1 + 1 + 40);
   assert.match(lines[0], /Shown: the first 200 earlier lines matching/);

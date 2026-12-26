@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { validateConfig, loadConfig, ConfigError } from '../skills/ship/scripts/lib/config.mjs';
 import { git, makeRepoWithOrigin, writeFiles, tempDir } from './helpers/git.mjs';
 import { runCli } from './helpers/cli.mjs';
@@ -13,6 +14,7 @@ test('a minimal GitHub config gets every default', () => {
   assert.deepEqual(c.maxPrSize, { files: 25, lines: 800 });
   assert.equal(c.lockTtlHours, 3);
   assert.equal(c.preview, null);
+  assert.equal(c.postMergeReview, false);
   assert.deepEqual(c.protectedPathsEffective, ['.github/**', '.claude/**']);
 });
 
@@ -28,6 +30,7 @@ test('invalid configs are rejected with every problem listed', () => {
   assert.throws(() => validateConfig({ tracker: { type: 'github' }, preview: { command: 'npm run dev' } }), /\{port\}/);
   assert.throws(() => validateConfig({ tracker: { type: 'github' }, maxPrSize: { files: 6 } }), /maxPrSize/);
   assert.throws(() => validateConfig({ tracker: { type: 'github' }, maxParallel: 0 }), /maxParallel/);
+  assert.throws(() => validateConfig({ tracker: { type: 'github' }, postMergeReview: 'yes' }), /"postMergeReview" must be a boolean/);
   assert.throws(() => validateConfig([]), ConfigError);
 });
 
@@ -81,4 +84,19 @@ test('hydrateHosts and autoMerge have defaults and are validated', () => {
   assert.equal(custom.autoMerge, true);
   assert.throws(() => validateConfig({ tracker: { type: 'github' }, hydrateHosts: 'github.com' }), /hydrateHosts/);
   assert.throws(() => validateConfig({ tracker: { type: 'github' }, autoMerge: 'yes' }), /autoMerge/);
+});
+
+test('maxFixRounds defaults to 3 and must be an integer of at least 1', () => {
+  assert.equal(validateConfig({ tracker: { type: 'github' } }).maxFixRounds, 3);
+  assert.equal(validateConfig({ tracker: { type: 'github' }, maxFixRounds: 1 }).maxFixRounds, 1);
+  assert.equal(validateConfig({ tracker: { type: 'github' }, maxFixRounds: 7 }).maxFixRounds, 7);
+  for (const bad of [0, -1, 2.5, '3', null, true, [3]]) {
+    assert.throws(() => validateConfig({ tracker: { type: 'github' }, maxFixRounds: bad }), /"maxFixRounds" must be an integer >= 1/, JSON.stringify(bad));
+  }
+});
+
+test('the config template names maxFixRounds with its default, so a new repository sees the number it can change', () => {
+  const template = JSON.parse(readFileSync(new URL('../templates/pipeline.json', import.meta.url), 'utf8'));
+  assert.equal(template.maxFixRounds, 3);
+  assert.equal(validateConfig(template).maxFixRounds, 3);
 });

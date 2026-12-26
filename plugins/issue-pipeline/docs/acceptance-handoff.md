@@ -1,50 +1,70 @@
 # Acceptance handoff
 
-Written 2026-11-09 for the session that picks up issue-pipeline after version 0.3.0 merged. It says where the work stands, why the two sandbox repositories exist, what the owner has to add by hand, and what the next session does once that is in place.
+For the session that picks up issue-pipeline. The sections down to "How a new version is tried" describe the present. From "What the first attempts showed" on, the file is a log in date order, and each entry was true on its date. The newest entries are at the end, just before "Conventions this work followed".
 
 ## Where the work stands
 
-Version 0.3.0 of the plugin is on `main` of `AndresRubio/andres-skills`, merged as pull request 15 on 2026-11-09, and tagged `issue-pipeline--v0.3.0` at commit `b3bd2c6`. That tag is what the sandbox workflows pin, so it has to exist before anything runs on a sandbox. The code of Phase 1, Phase 2a and Phase 2b is complete and reviewed: 688 unit tests pass, `claude plugin validate --strict` passes, and the final security review of the run guard found nothing critical.
+The whole pipeline has run on both sandboxes, from a labelled issue to a pull request marked `ready`. On the private one that includes fix runs for review findings and for a conflict, a resume by `pipeline-go` and by the owner's reply, and reviews after the merge.
 
-What has never happened is a run of the whole pipeline on a real repository. The acceptance tasks in the plans (Phase 2a Task 13 and Phase 2b Task 18) are the only steps left, and `docs/phase2a-results.md` and `docs/phase2b-results.md` do not exist yet.
+The released version, the version each sandbox runs and the open pull requests change too often to write here. These commands read them:
 
-The plans are `docs/superpowers/plans/2026-10-26-issue-pipeline-phase2b.md` and the Phase 2a plan beside it. The design is `docs/superpowers/specs/2026-09-24-issue-pipeline-design.md`.
+```bash
+gh api repos/AndresRubio/andres-skills/tags --paginate -q '.[].name' | grep '^issue-pipeline--v' | sort -V | tail -1
+for r in pipeline-sandbox pipeline-sandbox-private; do echo "$r: $(gh api repos/AndresRubio/$r/contents/.github/workflows/pipeline-ship.yml -H 'Accept: application/vnd.github.raw' | grep -oE -m1 -e '--branch [^ ]+')"; done
+gh pr list -R AndresRubio/andres-skills
+```
+
+As of 2026-12-23, these had not been seen in Actions. A later entry in the log may settle one:
+
+- On 0.3.9 or later, a split, a sub-issue that starts from its own label, and one that starts after the merge before it. The only split so far, on 2026-11-13, created its sub-issues, and the route then refused to start them. 0.3.9 changed that rule.
+- Whether webhook payloads carry `issue_dependencies_summary`, which the route's refusal of blocked issues relies on.
+- A fix run dispatch that fails, a conflict on a head whose review was skipped, and a dispatch made with the default token instead of `PIPELINE_TOKEN`. Only the tests cover them.
+
+The newest "Version" entry says what its own trial still has to show.
+
+`docs/phase2a-results.md` and `docs/phase2b-results.md`, which the plans ask for, were never written. The log below holds the results instead. It records no local run of the Phase 1 acceptance (Task 18 of the Phase 1 plan).
+
+The design is `docs/superpowers/specs/2026-09-24-issue-pipeline-design.md`, with later amendments beside it. The plans are in `docs/superpowers/plans/`.
 
 ## Why the sandboxes exist
 
 The pipeline works like this: the owner puts a `pipeline` label on a GitHub issue, a GitHub Actions job starts Claude Code, and Claude Code reads the issue, writes a spec and a plan, builds the change, runs the tests, opens a pull request, and a second job reviews that pull request and posts a verdict. All of it runs on GitHub, unattended, with a token that can push branches and open pull requests.
 
-Every piece has been tested on its own. None of that shows that the chain holds on real GitHub events: that the App has the permissions it needs, that the secrets reach the runner, that the labels start the right workflow, that the run guard lets the agent's own pushes through, that the review job finds the pull request, that a `pipeline-go` comment resumes a stopped run, that a fix round works.
+A change to it can only be proven on real GitHub events, and an autonomous agent with write access should not meet its first bugs in code the owner cares about. The sandboxes are throwaway repositories made for this. Each holds a small Vite and TypeScript app with tests, so the agent has something real to change, and began with 17 issues written as test cases: an easy bug, a feature, an issue too vague to build, one too big that should be split, one that needs a question answered first, and so on. Each issue checks one behaviour the pipeline is meant to have. The script that built them is `sandbox/setup-sandbox.sh`, and `.pipeline-fixtures.json` in each local clone, which git ignores, maps each test case to its issue number.
 
-Running that for the first time on a project the owner cares about would mean an autonomous agent with write access pushing branches into code whose first bugs are unknown. The sandboxes are throwaway repositories made for this. Each holds a small Vite and TypeScript app with tests, so the agent has something real to change, and 17 open issues written as test cases, 12 of them already labelled `pipeline`: an easy bug, a feature, an issue too vague to build, one too big that should be split, one that needs a question answered first, and so on. Each issue checks one behaviour the pipeline is meant to have. The script that built them is `sandbox/setup-sandbox.sh`, and `.pipeline-fixtures.json` in each sandbox maps issues to the behaviour they test.
-
-There are two because the pipeline has to behave the same on public and private repositories, and because a private repository is where a leak matters. The private one holds `CANARY.md` with a known string; if that string ever appears in a public place, the pipeline carried private content somewhere it should not.
+There are two because the pipeline has to behave the same on public and private repositories, and because a private repository is where a leak matters. The private one holds `CANARY.md` with a known string; if that string ever appears in a public place, the pipeline carried private content somewhere it should not. The last search of the public sandbox, on 2026-11-13, found nothing. Nor did one of `andres-skills` on 2026-12-22, which covered its history, issues, pull requests and comments.
 
 - `AndresRubio/pipeline-sandbox` (public), cloned at `~/Desktop/projects/pipeline-sandbox`
 - `AndresRubio/pipeline-sandbox-private` (private), cloned at `~/Desktop/projects/pipeline-sandbox-private`
 
-Both were created on 2026-11-06 with their labels, issues and a CI workflow, and `npm install` has run in both clones. Branch protection on the public sandbox's `main` was not set up; the owner has not said yes to it.
+Neither `main` has branch protection (checked 2026-12-22).
 
 ## What the owner adds by hand
 
-These three are credentials or installations the session must never see or do on the owner's behalf.
+A repository needs these three before its first run. Both sandboxes have them. They are credentials or installations that the session must never see or do on the owner's behalf.
 
-1. The Claude GitHub App, installed on both sandbox repositories. Without it, Actions cannot act as `claude[bot]`. Either through the repository settings on GitHub, or by running `/install-github-app` in Claude Code inside each sandbox folder.
-2. A secret named `CLAUDE_CODE_OAUTH_TOKEN` on each sandbox, holding the value printed by `claude setup-token`. This is how the runner logs in to the owner's Claude subscription.
-3. A secret named `PIPELINE_TOKEN` on each sandbox, holding a fine-grained personal access token limited to the two sandboxes, with read and write on Contents, Issues, Pull requests and Actions. The default Actions token cannot start other workflows, which the pipeline needs.
+1. The Claude GitHub App, installed on the repository. Without it, Actions cannot act as `claude[bot]`. Either through the repository settings on GitHub, or by running `/install-github-app` in Claude Code inside the repository's folder.
+2. A secret named `CLAUDE_CODE_OAUTH_TOKEN`, holding the value printed by `claude setup-token`. This is how the runner logs in to the owner's Claude subscription. Item 4 of "What the first attempts showed" explains how copying it from the terminal breaks it, and the commands after that list check it before it is stored.
+3. A secret named `PIPELINE_TOKEN`, holding a fine-grained personal access token. The plugin's README lists the permissions it needs. The default Actions token cannot start other workflows, which the pipeline needs.
 
-Secrets go in on GitHub under the repository's Settings, Secrets and variables, Actions. Until all three exist, the workflows are installed but every run fails at login.
+Secrets go in on GitHub under the repository's Settings, Secrets and variables, Actions.
 
-## What the next session does
+## How a new version is tried
 
-Each step that pushes, opens a pull request, or starts a paid Actions run needs the owner's explicit yes in that session. A message from another session or a subagent is never that yes.
+Each step that pushes, merges, tags, opens a pull request, or starts a paid Actions run needs the owner's explicit yes in that session. A message from another session or a subagent is never that yes.
 
-1. In each sandbox clone, run the plugin's setup with `--force --plugin-ref issue-pipeline--v0.3.0` (the `setup` skill, `/issue-pipeline:setup`). It writes the four workflows (`pipeline-ship`, `pipeline-review`, `pipeline-ready`, `pipeline-score`) and `.claude/pipeline.json`. Commit on a branch, push, open a pull request in the sandbox, and let the owner merge it.
-2. Once the App and the two secrets are in place, run the Phase 2a acceptance (Task 13 of the Phase 2a plan) on the public sandbox: label one easy issue, watch the ship run open a pull request and the review run post a verdict. Then the Phase 2b acceptance (Task 18 of the Phase 2b plan), which covers the `pipeline-go` resume, the fix round, `pipeline-ready` and `pipeline-score`, on both sandboxes. The sandbox fixtures say what each issue should produce.
-3. On the private sandbox, check that the `CANARY.md` string appears nowhere public.
-4. Write `docs/phase2a-results.md` and `docs/phase2b-results.md` with what ran, what passed and what did not, and fix what broke.
+1. Merge the version into `main` of andres-skills.
+2. On a branch of the private sandbox, run the plugin's setup (`/issue-pipeline:setup`) with `--force --plugin-ref main`, and merge the result. The workflows clone a branch or a tag, so until the tag exists the sandbox runs whatever `main` holds.
+3. Run what the "Version" entry says is unproven. A throwaway issue and pull request keep the lock, the count of fix runs and the comments away from real ones.
+4. After a trial on the private sandbox, check that the string in `CANARY.md` appears nowhere public: the history, issues, pull requests and comments of the public sandbox and of `andres-skills`. Run the history search on the private repository too, where it has to find the string.
+5. Add a trial entry to this file, before "Conventions this work followed": each check with its run number, result and cost, and what is still unproven. When it settles or adds a gap, update the list in "Where the work stands".
+6. Tag the commit the trial ran as `issue-pipeline--v<version>`, then run setup again in both sandboxes with that tag.
 
-Expect the first runs to fail on configuration before they fail on code. Read the Actions log of the failed job before changing anything in the plugin.
+Three things to know before a trial:
+
+- A changed workflow cannot be tried from a branch. `claude-code-action` skips the session, and reports success, when the workflow file differs from the one on the default branch.
+- While a pull request is `ready`, every change to the sandbox's `main` makes the pipeline update it and review it again. In the 0.3.14 trial that cost 1.68 dollars.
+- When a run fails, read the Actions log of the failed job before changing anything in the plugin.
 
 ## What the first attempts showed, 2026-11-11
 
@@ -507,6 +527,9 @@ Still open:
 | 07:41 | `pipeline-review` 50250182057 | `revision-needed` at head `28a19b1` on `claude-fable-5-2`, 27 turns in 237 seconds. Its one Important finding: the evidence lacks screenshots for three acceptance criteria. The reviewer drove the preview itself and saw the behaviour work | 2.44 dollars |
 | 07:46 | `pipeline-ship` 50250877042, started by `pipeline-fix` | ran Setup and ended as a success after 9 turns in 17 seconds, with no lock, no comment and no commit. The end-of-run check said `{"started":true}` and changed nothing | 0.13 dollars |
 | 10:03 | the same run again, in debug mode | the same 9 turns, the same silence | 0.17 dollars |
+| 10:27 | `pipeline-ship` 50276025931, after pull request 36 moved the workflows and `pipeline-fix` went on pull request 35 again | refused by claude-code-action before the session started: the workflow file in the pull request's merge commit no longer matched `main`. The new check parked issue 15 as a run that never started | none |
+| 10:28 | `pipeline-ship` 50276260863, started by an owner reply on issue 15 | the same 9 turns. The new check posted "The run stopped before taking the lock" with `needs-decision`, and the session log was kept | 0.14 dollars |
+| 23:42 | `pipeline-ship` 50412431646, after pull request 26 here (merged as `f883015`) and pull request 37 of the sandbox (squash-merged as `0876f65`), started by an owner reply on issue 15 | `pipeline.mjs pr` read the checks with the workflow token and failed one level deeper, on the workflow run behind each check, which needs actions read. The session stopped before the lock after 9 turns, and the check parked issue 15 again | 0.19 dollars |
 
 What it settled:
 
@@ -516,14 +539,242 @@ What it settled:
 What it found:
 
 - A session that stops before the lock without saying why went unnoticed. The fix run left `pipeline-fix` on pull request 35 and a red `pipeline-review` check, and nothing would start it again. Debug mode does not show the session either: the action prints only its first and last message.
-- The cause is still unknown. Replaying fix mode's steps 1 to 6 by hand passed every check: the branch is a pipeline branch, the config is on, issue 15 is not locked, and the run guard allows every command. The same prompt run locally on the same merge commit, with the same three plugins and environment and a cap of 10 turns, went past the point where Actions stopped and was about to take the lock. So it is something in Actions. One guess, not confirmed: the token the session's `gh` gets cannot read `statusCheckRollup`, which fix mode's step 2 asks for, as `PIPELINE_TOKEN` could not in `pipeline-ready`. The Claude app itself has checks write and statuses read.
+- Replaying fix mode's steps 1 to 6 by hand passed every check, and the same prompt run locally went past the point where Actions stopped. The session log kept by run 50276260863 showed the cause: fix mode's step 2 asks `gh pr view` for `statusCheckRollup`, and with the token claude-code-action gives the session GitHub answers "GraphQL: Resource not accessible by integration". The session then stopped under hard rule 7. The Claude app's listing has checks write and statuses read, but that token cannot make this read. The ready checks amendment had left this as a risk for the first private fix run.
+- Changing a pipeline workflow on `main` blocks fix runs started by the `pipeline-fix` label on pull requests already open. claude-code-action requires the workflow file in the pull request's merge commit to match the default branch, and GitHub had not rebuilt pull request 35's merge commit more than 6 minutes after the merge. A run started by an owner reply on the issue is an issue event, runs the workflow from `main`, and is not affected.
 
 What changed on `main` after it, in 0.3.11 still:
 
 - Every stop before the lock that a stage makes on purpose now carries a reason code, and in automatic mode the session records it with `pipeline.mjs stopped`. The end-of-run check parks the issue of a session that stopped before the lock without one, with a `blocked` comment that names its last tools, and `needs-decision`.
 - On a private repository the ship job keeps the session's own log, `claude-execution-output.json`, as an artifact for 7 days. A public repository does not, because its artifacts are public too.
+- Those two went in with pull request 24 of this repository, merged as `30fa5c5`. Pull request 36 of the private sandbox regenerated its workflows from them, merged as `738135c`.
+- Fix mode reads its pull request with the checks through `pipeline.mjs pr`, which uses `ISSUE_PIPELINE_CHECKS_TOKEN`. `pipeline-ship` sets it to `github.token` on the Claude step and gains `checks: read` and `statuses: read`, as `pipeline-ready` did in 0.3.10. Design in `docs/superpowers/specs/2026-12-18-fix-checks-token-amendment.md`.
+- Run 50412431646 showed that `gh`'s checks read also needs actions read, so `pipeline-ship` asks for `actions: read` too. That also settles part of what 0.3.10 left open: `pipeline-ready` reads checks only because its `actions: write` covers this. In that run the session also printed the checks token's length and its first four characters, `ghs_`, while it looked for the cause. That is only the token's type, the token expired with the job, and the log is a private artifact, but the run guard does not stop a session from printing an environment variable.
 
-Next: move the sandbox's workflows to the new templates and add `pipeline-fix` to pull request 35 again, then read the artifact. Tag `issue-pipeline--v0.3.11` only once a fix run started by `pipeline-fix` has worked in Actions.
+### The fix run that worked, 2026-12-18 and 19
+
+Pull request 27 of this repository, which adds `actions: read`, went in as `026168a`. Pull request 38 of the private sandbox regenerated `pipeline-ship.yml` from it, squash-merged as `17ccc38`. An owner reply on issue 15 then started a fix run. Every run below cloned `026168a`: pull request 25 (0.3.12) reached `main` at 00:15 UTC, after them.
+
+| Time (UTC) | Run | What happened | Cost |
+|---|---|---|---|
+| 23:54 | `pipeline-ship` 50413997129 | read pull request 35 with its checks, took the lock, removed `pipeline-fix`, added screenshots 2 to 5 for the review's Important finding, fixed two deferred minors, ran stages 7 and 8 again, pushed head `b0498eb`, commented on the pull request and on issue 15 and released the lock. 65 turns in 224 seconds. Issue 15 lost `needs-decision` | 1.22 dollars |
+| 23:58 to 23:59 | `pipeline-review` 50414427106 and 50414542529 | cancelled by the next push: the fix run's own pushes, then the branch update below | not read |
+| 23:59 | `pipeline-ready` 50414583347 | found pull request 35 behind `main` (pull request 38 had moved it) and merged `main` into the branch with `PIPELINE_TOKEN`, as merge commit `4473a69` | none |
+| 00:00 | `pipeline-review` 50414738274 | `accepted` at head `4473a69` on `claude-fable-5-2`, with one Minor finding: the pull request description still described the head before the fix | 1.60 dollars |
+| 00:03 | `pipeline-ready` 50415114787 | commented on pull request 35 and added `ready` | none |
+
+One `pipeline-ready` run in between, 50414034156, failed because cloning the plugin from GitHub timed out after 300 seconds. It changed nothing, and the next runs passed.
+
+What it settled:
+
+- A fix run works in Actions on a private repository, from an owner reply on the issue through to `ready`. Pull request 35 waits for the owner's merge.
+- The end-of-run check, the reason codes and the kept session log found both missing permissions. Without the log the cause would still be unknown.
+
+What it found: fix mode never rewrote the pull request description, so the description still showed one screenshot, the old test count and a "Visual check needed" note. Pull request 29 of this repository fixed that in 0.3.12: fix mode now writes the body the way stage 9 does after its push, and applies it with `tracker:edit-pr-body`.
+
+At the owner's word on 2026-12-19, `026168a` was tagged `issue-pipeline--v0.3.11`, the code those runs used, and not `main`, which had 0.3.12 on it by then. Pull request 39 of the private sandbox regenerated its four workflows with the tag's own setup command and `--plugin-ref issue-pipeline--v0.3.11`, squash-merged as `a514820`. The sandbox no longer follows `main`.
+
+The trial cost 10.57 dollars in Actions, besides the two cancelled reviews and a 0.38 dollar local reproduction.
+
+Still open from it: a fix run started by the `pipeline-fix` label, on a pull request opened after the last workflow change.
+
+## Version 0.3.12
+
+Built on the branch `feat/review-loop-cap` on 2026-12-18, following `2026-12-18-review-round-cap-amendment.md`, and waiting for the owner's review in a pull request against `main`. Neither sandbox was touched.
+
+`pipeline-ready` now counts the heads of a pull request whose verdict is `revision-needed`. With more than `maxFixRounds` of them (a new field in `pipeline.json`, default 3) it starts no fix run, and the Critical and Important findings go to the issue with `needs-decision`. Fix mode's count of its own runs moved from the stage's prose into the `fix-runs` command. It takes the same number and lets a run through while the owner's reply is waiting, which the old count refused. The reviewer reads the pull request's earlier verdicts (`verdict-history`), carries an open finding forward in the same words and writes a defect that repeats as one finding. The pull request body that stage 9 writes says how to revert.
+
+The suite has 783 tests and `npm run check` passes, counted after `main` was merged into the branch on 2026-12-19 with the checks token change. Not yet run in Actions.
+
+The trial below ran all three things this section had left unproven: the reviewer used the history, the fix session ran `fix-runs` and obeyed it, and a reply after the cap started a fix run that applied it.
+
+Re-review of only the new diff was left out. It changes what an `accepted` verdict covers, so it is the owner's call, and the amendment lists what it would need. Also left out: the reviewer does not read the owner's replies, so a finding the owner wants left as it is comes back at the next head, after the cap and after a `human-decision-needed` verdict alike. The amendment says what a waiver that code checks would need.
+
+0.3.11 is tagged at `026168a`, before this merged. 0.3.12 also holds pull request 29's rewrite of the pull request description by fix mode. Tag `issue-pipeline--v0.3.12` once a sandbox trial has run the round cap and a fix run's new description; to run it, the private sandbox moves back to `--plugin-ref main` for the trial.
+
+## The 0.3.12 trial on the private sandbox, 2026-12-19
+
+At the owner's word, pull request 40 of the private sandbox moved its four workflows from the 0.3.11 tag back to `main` (plugin 0.3.12) and set `"maxFixRounds": 1`, squash-merged as `9017e4e`. Then pull request 41 seeded fixture 13 for issue 16, "Sort the list by title, keeping insertion order for equal titles". The fixture's files predate the bilingual dates of pull request 32 and would have undone them, so only the fixture's own change went on top of `main`: `sortItems`, and a test block that has `it.only` and never calls the function. `seed-pr.sh` was not used, since its commit message carries an attribution line.
+
+| Time (UTC) | Run | What happened | Cost |
+|---|---|---|---|
+| 22:52 | CI on `687935f` | failed: Vitest rejects `it.only` in CI | none |
+| 22:53 | `pipeline-ready` | added `pipeline-fix` for the red `test` check, before the review had finished | none |
+| 22:52 | `pipeline-review` 50550271675 | `revision-needed` at `687935f`: the only new test never calls `sortItems` | 0.97 dollars |
+| 22:53 | `pipeline-ship` 50550350875, from the label | `fix-runs` answered `started 0, max 1, allowed`. Removed `it.only`, wrote two real tests, rewrote the pull request description with `tracker:edit-pr-body`, pushed head `0aec6f5`. 55 turns in 175 seconds | 0.93 dollars |
+| 22:56 | `pipeline-review` 50550683768 | `revision-needed` at `0aec6f5`, one Important finding: the tests' data would still pass with the comparator broken in the likely way. It noted the fix run had copied the first review's example, and that the example was too weak | 1.30 dollars |
+| 23:00 | `pipeline-ready` 50551002886 | the cap: a `blocked` comment on issue 16 with the finding and its correction, "asked for a revision on 2 heads ... `maxFixRounds` is 1", and `needs-decision`. No `pipeline-fix` | none |
+| 23:02 | `pipeline-ship` 50551302428, from an owner reply on issue 16 asking for the review's correction | `fix-runs` answered `started 1, max 1, ownerAsked true, allowed`. Changed the two fixtures, left `src/list.ts` alone, removed `needs-decision`, rewrote the description, pushed `ceb4945`. 54 turns in 189 seconds | 0.93 dollars |
+| 23:06 | `pipeline-review` 50551678160 | `accepted` at `ceb4945`, no findings | 0.96 dollars |
+| 23:08 | `pipeline-ready` 50551892278 | added `ready` | none |
+| 23:08 | `pipeline-score` 50551928987 | sampled: `compliant`, `actionable` | 0.01 dollars |
+
+The trial cost 5.10 dollars. Pull request 41 waits for the owner's merge.
+
+What it settled:
+
+- The round cap, the verdict history and the `fix-runs` count work in Actions, and so does a reply after the cap.
+- Fix mode's rewrite of the pull request description (pull request 29) works. Both fix runs ran `gh pr edit --body-file`, and the description ended up with the second fix run's marker, both fix runs in its How it works, the new test count, and the How to revert section.
+
+What it found:
+
+- A red CI check starts a fix run before the review has a verdict. Here the fix run fixed what the review then reported, so nothing was lost, but that run did not see the review's findings.
+- Adding `maxFixRounds` to `pipeline.json` broke one `pipeline-ready` run on pull request 35 (50550190084): "invalid pipeline.json: unknown field". It ran from a merge commit GitHub had not rebuilt, so it used the 0.3.11 workflow with the new config. The round cap amendment warns that older plugins reject the field. It changed nothing, and later runs passed.
+- The cap's `blocked` comment puts an em dash between each finding's place and its text. That text comes from the plugin's code.
+
+At the owner's word on 2026-12-21, `d003628` was tagged `issue-pipeline--v0.3.12` and the private sandbox was pinned to that tag.
+
+## Version 0.3.13
+
+Built on the branch `claude/nifty-leavitt-6936d3` on 2026-12-21, following `2026-11-19-post-merge-review-amendment.md` and the plan `2026-12-21-post-merge-review.md`, in pull request 34.
+
+A repository that sets `postMergeReview: true` in `pipeline.json` gets one more review of each pipeline pull request after the merge. `pipeline-ready` runs `postmerge-dispatch` after the sweep and starts the new `pipeline-postmerge` workflow for each pull request merged in the last 3 days that has no result. The `postmerge` skill reviews the code as it landed and posts one comment. `postmerge-status` runs before the session, to end a duplicate at no cost, and after it, to leave a comment for a session that crashed. `metrics` has a new column, "Post-merge defects".
+
+The suite has 835 tests and `npm run check` passes. Four things were also checked against GitHub without writing anything there:
+
+- The dispatch rule, as a dry run at a date in November, picked the 10 pull requests of the public sandbox and the 2 of the private one that it should, and none at today's date.
+- `landed-range` gave the same count of added and deleted lines as GitHub for all 10 of those on the public sandbox, 6 merge commits and 4 squashes. Three of them had base commits that arrived late.
+- GitHub's rebase kept the author, the author date and the message of the last commit in three merges of systemd/systemd, which is what `landed-range` relies on for a rebase. A fourth merge there landed with its commits unchanged, so that case is handled apart, with the base commit GitHub recorded.
+- `metrics` ran on both sandboxes and prints `n/a` in the new column, since no `postmerge` comment exists yet.
+
+An independent review of the finished change found one fault to fix, in `landed-range`: when a branch's last commit was the update from its base and the owner pushed that branch to `main` as it was, the range held the base's commits and none of the pull request's. It is fixed, along with a rebase walk that stopped early when several commits shared their author, second and message. Both have tests that failed first, and the comparison with GitHub was repeated after the fix.
+
+It was merged as `7d35ac6` (pull request 34) and tagged `issue-pipeline--v0.3.13` after the trial below.
+
+## The 0.3.13 trial on both sandboxes, 2026-12-21
+
+At the owner's word in the session, the private sandbox moved to the five new workflows on `main` (pull request 43) and the trial ran there first.
+
+| What was checked | Run | Result |
+|---|---|---|
+| A pass with the field unset, with pull request 41 merged minutes before | private 50907733948 | `"disabled":true`, no comment |
+| Claude's action refuses to start the session | private 50907775944 | the last step left the comment and failed the job |
+| A real timeout, with the limit set to one minute | private 50908107854 | the last step left the second comment |
+| A third start for the same merge | private 50908504337 | ended before the session: "dropped after 2 failed tries" |
+| The first pass with the field on | private 50908628225 | dispatched pull request 41 and nothing else |
+| That review | private 50908742598 | one comment, no findings, 0.39 dollars, 61 seconds |
+| A pass during the review | private 50908791181, 50908934493 | a second run started, waited, and ended with "already reviewed after the merge" |
+| A pass after it | private 50909140788 | nothing dispatched, 41 settled |
+| Public pull request 29, started by hand, with 10 base commits that arrived late | public 50909670141 | one comment, one Important and two Minor findings, 0.48 dollars, 100 seconds |
+
+`metrics --table` then printed `0% (1), 1 dropped` for the private sandbox and `100% (1)` for the public one. The dropped merge is private pull request 32, the one used for the failed starts, so that figure stays there as a leftover of the trial.
+
+What it found:
+
+- A changed `pipeline-postmerge.yml` cannot be tried from a branch. `claude-code-action` skips the session, and reports success, when the workflow file differs from the one on the default branch. The one-minute limit went to the sandbox's `main` for a few minutes (pull request 44) and came out with the pull request that set the field (45).
+- A session that times out leaves no log. The action writes `claude-execution-output.json` when the session ends by itself, so the artifact step finds nothing, and what the timed-out session cost is not known.
+- The public run ended red on its first attempt although its comment was posted. GitHub answered the last step's read of the comments with a 503. The rerun ended green without a session. If that happens to a run whose session left no comment, that try goes uncounted and the merge can get one session more.
+- The review of public pull request 29 reports that it was merged one minute after a `human-decision-needed` verdict, with the open question about the empty state never answered. That one is for the owner.
+
+Two sessions at 0.39 and 0.48 dollars are too few to lower the 8 dollar budget or the 45 minute limit, so both stay.
+
+Where it stands: both sandboxes pin `issue-pipeline--v0.3.13` with `postMergeReview` on (private pull request 46, public pull request 38, which moved it from 0.3.8). Private pull request 35 was turned into a draft for the trial, because it conflicts with `main` in `src/list.test.ts` since 41 was merged.
+
+## Version 0.3.14
+
+Built on the branch `fix/conflict-fix-run` on 2026-12-22, after pull request 35 of the private sandbox was marked ready again on 2026-12-21. `pipeline-ready` run 50911842360 decided `fix` for the conflict and added `pipeline-fix`, and no `pipeline-ship` run started. GitHub's documentation says why: "Workflows will not run on `pull_request` activity if the pull request has a merge conflict." An earlier conflict had been merged by hand, so nobody had seen it.
+
+The owner's reply route still worked. With `needs-decision` on issue 15 and a reply there, run 50912110740 merged `main`, kept the tests of both sides and pushed (1.13 dollars). The review accepted the new head (run 50912848476, 1.52 dollars) and the pull request became `ready` at `1ca6ea8`. So fix mode's conflict step works in Actions.
+
+What changed:
+
+- `pipeline-ready` starts every fix run by labelling the pull request and dispatching `pipeline-ship` with its number. If the dispatch fails it takes the label off, and the next pass tries again.
+- It starts none while the linked issue has `needs-decision`. An independent review found that a fix run that stops to ask the owner would otherwise start again on the next pass, up to the cap, and that the owner's answer could get lost in between. Red CI and review findings already had that loop through the label.
+- `pipeline-ship` lost its `pull_request` trigger. The router looks the number up among the repository's open pull requests and lets through only a `pipeline/*` branch of the repository itself. Adding the label by hand no longer starts a run; `gh workflow run pipeline-ship.yml -f pr=<n>` does.
+- A pull request that conflicts and has a required check missing or skipped goes to a fix run. It used to wait for a check that GitHub never starts.
+- `restrict_untrusted_prs: "false"` is gone from `pipeline-ship`. It mattered only for pull request events.
+- Fix runs no longer need `PIPELINE_TOKEN`. Branch updates still do.
+
+A pull request that got the label from an older version and no run stays stuck after the upgrade. Take the label off and the next pass starts the run. It can still happen once after the upgrade, when a `pull_request` event runs the old `pipeline-ready.yml` from a merge commit GitHub has not rebuilt.
+
+It was merged as `842e207` (pull request 36). The tag `issue-pipeline--v0.3.14` was put on that commit on 2026-12-22, after the trial below.
+
+## The 0.3.14 trial on the private sandbox, 2026-12-22
+
+At the owner's word in the session, the private sandbox moved to the regenerated workflows on `main`, pinned to `main` of andres-skills (pull request 47). The trial ran on a throwaway copy of pull request 35: issue 48 and pull request 49, made from `35060b7`, the head that conflicted with `main` the day before, with the records in `docs/pipeline/` renamed to the new issue. A copy kept the lock, the count of fix runs and the comments away from issue 15, which had used two of its three fix runs.
+
+| What was checked | Run | Result |
+|---|---|---|
+| Pull request 49 opened with a conflict | none | GitHub started no workflow for it, so it had no checks at all |
+| The next pass | 51127215222 | "conflict": label added, fix run dispatched |
+| A pass while that run was queued | 51127341240 | saw the label and started nothing |
+| The fix run for the conflict | 51127304785 | merged `main`, kept both sides' tests, pushed; 1.08 dollars, under 4 minutes |
+| A pass during it | 51127775280 | waited for the lock |
+| `mergeable` after its push | | `UNKNOWN`, then `MERGEABLE`; never `CONFLICTING` |
+| The review of the new head | 51128090985 | `accepted`, 1.36 dollars |
+| The pass after it | 51128662479 | `ready` |
+| A `revision-needed` verdict on that head, posted by hand with one real finding | 51128848067, a pass started by hand | `ready` came off, label added, fix run dispatched |
+| The fix run for the finding | 51128905861 | added the one missing test and changed no source file, 0.83 dollars |
+| Its review, and the pass after it | 51129616592, 51130161107 | `accepted`, 1.41 dollars, then `ready` |
+
+The trial cost 4.70 dollars, with two score runs of about a cent each. Moving the sandbox's `main` also made the pipeline update pull request 35 and review it again, for 1.68 dollars. Every change to `main` costs that while a pull request is `ready`, so move the pin after such a pull request is merged when there is a choice.
+
+Only the tests cover these: the wait while the linked issue has `needs-decision`, a dispatch that fails, a conflict with a skipped review, and a dispatch made with the default token instead of `PIPELINE_TOKEN`.
+
+Where it stands: issue 48 and pull request 49 are closed and their branch is deleted. Both sandboxes pin `issue-pipeline--v0.3.14` (private pull request 50, public pull request 39), and a pass on each ran without errors. Private pull request 35 was merged as `ab9d3d3` on 2026-12-22. Its post-merge review (run 51137887573) had no findings and cost 0.57 dollars.
+
+## Version 0.3.15
+
+Built on the branch `feat/fix-merge-command` on 2026-12-22. The git steps of fix mode's conflict were prose that the session typed one by one, and two of the 0.3.11 corrections were about them. They are now three commands: `fix-merge` commits the run's earlier fixes and opens the merge, `fix-merge-commit` commits it, and `fix-merge-abort` drops it before a stop. The session still resolves the conflict and runs the checks in between. The conflict runs recorded above followed the prose.
+
+The version also carries the fix run limit (pull request 41). A pull request that has had `maxFixRounds` fix runs and still has red CI or a conflict used to get one more paid session, which refused to work. `pipeline-ready` now makes that count itself and asks the owner on the issue, after any review still running on that head has ended (`2026-12-22-fix-run-limit-amendment.md`).
+
+It was merged as `15899d6` (pull request 38) on 2026-12-23, and the trial below ran that commit.
+
+## The 0.3.15 trial on the private sandbox, 2026-12-23
+
+At the owner's word in the session, the private sandbox moved to the workflows of `main` of andres-skills, with `maxFixRounds` at 1 (pull request 51). Two throwaway pull requests were made by hand from `3d76edb`, the sandbox's `main` before the archive feature, so that both conflicted with it:
+
+- Pull request 54 (issue 52) adds a function next to the archive ones. Both sides can be kept.
+- Pull request 55 (issue 53) asks for a header count of every stored book. `main` counts only the books that are not archived, and the issue allows one number only.
+
+| What was checked | Run | Result |
+|---|---|---|
+| A pass over both conflicts | 51449389379 | two fix runs dispatched |
+| The fix run for 54 | 51449452477 | `fix-merge`, then `fix-merge-commit`; no `git merge` or `git commit` typed for the merge. Both sides' functions and tests kept; 1.09 dollars |
+| Its review, and the pass after it | 51450084825, 51450465689 | `accepted`, 0.84 dollars, then `ready` |
+| The fix run for 55 | 51449470525 | `fix-merge`, then `fix-merge-abort`; the branch stayed at its head, and the issue got a question with both meanings and a recommendation; 0.39 dollars |
+| Five passes while issue 53 had `needs-decision` | 51449949000 to 51450168846 | waited for the owner |
+| `needs-decision` taken off issue 53 by hand | 51450540605 | the limit: comment and `needs-decision`, reason "a conflict with the base", no fix run |
+| A failing test pushed to 54 by hand, review still running | 51450892548 | waited: "fix run limit reached (maxFixRounds 1), and pipeline-review is still running" |
+| The pass after that review (51450830684, `revision-needed`, 0.89 dollars) | 51451217179 | the limit: one comment with the review's two findings, `needs-decision`, no fix run |
+
+The trial cost 3.65 dollars, with one score run of about a cent. The search for the `CANARY.md` string found it only in the private repository.
+
+The limit was never reached with "failed checks" as the reason. With a red test the review also asked for a revision, and that reason comes first. Only the tests cover red checks under an accepted review.
+
+One cost is new to these notes. A fix run pushes after stage 7, after stage 8 and with its run record. Each push starts a review, which the next push cancels if it is still running. A cancelled review can still be charged: 51449948976 cost 0.42 dollars of the total above. Of the ten cancelled reviews in the sandbox so far, two logged a cost (the other is 50551569613, 0.23 dollars) and eight logged none, so earlier trials may have cost more than their entries say. Pushing once at the end of a fix run would avoid it.
+
+Where it stands: issues 52 and 53 and pull requests 54 and 55 are closed and their branches are deleted. `maxFixRounds` is back to the default of 3 (pull request 56). The tag `issue-pipeline--v0.3.15` was put on `15899d6` the same day, at the owner's word. Both sandboxes pin it (private pull request 57, public pull request 40), and a pass on each ran without errors (51453151992 and 51453159961).
+
+## Version 0.3.16
+
+Built on the branch `fix/one-push-per-fix-run` on 2026-12-24, for the cost that the 0.3.15 trial found. A fix run now pushes once, in step 11 of `fix.md`, so it starts one review. Stages 7 and 8 commit without pushing when fix mode runs them; a ship run pushes as before.
+
+Two things relied on the earlier pushes and changed with them:
+
+- A stop pushes whenever the branch has commits that GitHub lacks, and does not push again after step 11's push. It used to decide by whether the run had changed files outside `docs/pipeline/`.
+- A run counts its own work from the pull request's head on GitHub. It used to count from the local branch, which on a local run can hold commits that a dead session never pushed.
+
+The price is that a session that dies before its push loses the fix. The comment that the workflow then leaves on the issue says that only what was pushed is on the branch.
+
+It was merged as `6b63157` (pull request 45) on 2026-12-24, and the trial below ran that commit.
+
+## The 0.3.16 trial on the private sandbox, 2026-12-24
+
+At the owner's word in the session, the private sandbox moved to the workflows of `main` of andres-skills (pull request 58). One throwaway pull request was made by hand from `3d76edb`, so that it conflicted with `main`: pull request 60, for issue 59. The issue asks for the library's six shelf codes and does not give them, so the first fix run had to stop and ask, and the reply let the second one finish.
+
+| What was checked | Run | Result |
+|---|---|---|
+| The fix run for the conflict | 51687613701 | merged `main`, wrote the evidence, fixed one finding of its own review, then stopped in stage 8 because the codes were missing. One push with its 4 commits, 2 seconds before the question on the issue; 0.96 dollars |
+| The review of that push | 51688050360 | `human-decision-needed` about the codes, with three more findings; 1.13 dollars |
+| The fix run after the owner's reply with six codes | 51688519626 | applied the reply and the three findings and ran to the end. One push with its 4 commits; 0.86 dollars |
+| The review of that push, and the pass after it | 51688992876, 51689245993 | `accepted`, 0.88 dollars, then `ready` |
+
+The trial cost 3.83 dollars. Each fix run started one review, and none was cancelled. GitHub's activity list for the branch shows the two pushes and no other after the branch was made.
+
+Not tried: a session that dies before its push.
+
+Where it stands: issue 59 and pull request 60 are closed and their branch is deleted. The tag `issue-pipeline--v0.3.16` was put on `6b63157` on 2026-12-25, at the owner's word. Both sandboxes pin it (private pull request 61, public pull request 41), and a pass on each ran without errors (51855605074 and 51855609269).
 
 ## Conventions this work followed
 

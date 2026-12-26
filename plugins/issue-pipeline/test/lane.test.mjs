@@ -46,23 +46,34 @@ test('missing sender in issues.labeled blocks the run', () => {
   assert.match(laneTarget({ name: 'issues', payload: payloadNoSender }, { openPrs: [] }).reason, /sender/);
 });
 
-test('pipeline-fix on a same-repo pipeline PR starts a fix run; needs-local and forks are left alone', () => {
-  assert.deepEqual(laneTarget({ name: 'pull_request', payload: prLabeled('pipeline-fix') }, { openPrs: [] }), { run: true, prompt: '/issue-pipeline:ship 9 --mode auto --fix', key: 'PR-9', concurrency: 'ship-PR-9' });
-  assert.equal(laneTarget({ name: 'pull_request', payload: prLabeled('ready') }, { openPrs: [] }).run, false);
-  assert.equal(laneTarget({ name: 'pull_request', payload: prLabeled('pipeline-fix', { labels: [{ name: 'pipeline-fix' }, { name: 'needs-local' }] }) }, { openPrs: [] }).run, false);
-  assert.equal(laneTarget({ name: 'pull_request', payload: prLabeled('pipeline-fix', { head: { ref: 'pipeline/5-x', repo: { full_name: 'fork/r' } } }) }, { openPrs: [] }).run, false);
-  assert.equal(laneTarget({ name: 'pull_request', payload: prLabeled('pipeline-fix', { head: { ref: 'feat/x', repo: { full_name: 'o/r' } } }) }, { openPrs: [] }).run, false);
+const prInput = (pr, openPrs) => laneTarget({ name: 'workflow_dispatch', payload: { inputs: { issue: '', pr } } }, { openPrs });
+const openPr = (over = {}) => ({ number: 9, headRefName: 'pipeline/5-x', isCrossRepository: false, labels: [{ name: 'pipeline-fix' }], ...over });
+
+test('a dispatch that names an open pipeline PR of this repository starts a fix run', () => {
+  assert.deepEqual(prInput('9', [openPr()]), { run: true, prompt: '/issue-pipeline:ship 9 --mode auto --fix', key: 'PR-9', concurrency: 'ship-PR-9' });
+  // The fix session runs the branch's code, so what the input names is checked against GitHub's own list.
+  assert.match(prInput('9', []).reason, /not an open pull request/);
+  assert.match(prInput('9', [openPr({ number: 90 })]).reason, /not an open pull request/);
+  assert.match(prInput('9', [openPr({ isCrossRepository: true })]).reason, /fork/);
+  assert.match(prInput('9', [openPr({ headRefName: 'feat/x' })]).reason, /not a pipeline branch/);
+  assert.match(prInput('9', [openPr({ labels: [{ name: 'needs-local' }] })]).reason, /needs-local/);
+  for (const pr of ['0', '9a', '-3', ' 9', '9 --mode interactive']) assert.equal(prInput(pr, [openPr()]).run, false, pr);
 });
 
-test('a pull request reaches a run only through the pipeline-fix label being added', () => {
-  // The ship workflow lets its session run a pull request's code (restrict_untrusted_prs is off there),
-  // so no other pull request event may be routed, whatever labels the pull request already has.
-  const fixLabelled = (action) => ({ ...prLabeled('pipeline-fix', { labels: [{ name: 'pipeline-fix' }] }), action });
-  for (const action of ['opened', 'synchronize', 'reopened', 'ready_for_review', 'unlabeled', 'edited', 'closed']) {
-    assert.equal(laneTarget({ name: 'pull_request', payload: fixLabelled(action) }, { openPrs: [] }).run, false, action);
+test('a dispatch names an issue or a PR, never both', () => {
+  assert.match(laneTarget({ name: 'workflow_dispatch', payload: { inputs: { issue: '5', pr: '9' } } }, { openPrs: [openPr()] }).reason, /issue or a pull request/);
+  assert.equal(laneTarget({ name: 'workflow_dispatch', payload: { inputs: { issue: '', pr: '' } } }, { openPrs: [openPr()] }).run, false);
+  assert.equal(laneTarget({ name: 'workflow_dispatch', payload: { inputs: null } }, { openPrs: [openPr()] }).run, false);
+});
+
+test('no pull request event reaches a run, whatever label it carries', () => {
+  // GitHub makes no pull_request run while the branch conflicts with its base, and runs the workflow
+  // file of an old merge commit until it makes a new one. A fix run is dispatched instead.
+  for (const action of ['labeled', 'opened', 'synchronize', 'reopened', 'ready_for_review', 'unlabeled', 'edited', 'closed']) {
+    assert.equal(laneTarget({ name: 'pull_request', payload: { ...prLabeled('pipeline-fix'), action } }, { openPrs: [openPr()] }).run, false, action);
   }
   for (const name of ['pull_request_target', 'pull_request_review', 'pull_request_review_comment', 'workflow_run']) {
-    assert.equal(laneTarget({ name, payload: fixLabelled('labeled') }, { openPrs: [] }).run, false, name);
+    assert.equal(laneTarget({ name, payload: prLabeled('pipeline-fix') }, { openPrs: [openPr()] }).run, false, name);
   }
 });
 
@@ -80,7 +91,7 @@ test('workflow_dispatch from the sweep starts a ship run for the named issue', (
   }
 });
 
-test('CLI lane-target reads the event file and lists PRs only for comments', () => {
+test('CLI lane-target reads the event file and lists PRs only for comments and a named PR', () => {
   const dir = tempDir();
   const file = path.join(dir, 'event.json');
   writeFileSync(file, JSON.stringify(commented('decided')));
@@ -91,6 +102,12 @@ test('CLI lane-target reads the event file and lists PRs only for comments', () 
   writeFileSync(file, JSON.stringify(labeled('pipeline')));
   const r2 = runCli(['lane-target', '--event-file', file, '--repo', 'o/r', '--event-name', 'issues'], { env: { PATH: `${fakeGh({})}:${process.env.PATH}` } });
   assert.equal(r2.json().prompt, '/issue-pipeline:ship #5 --mode auto');
+  const dispatched = (inputs, env) => {
+    writeFileSync(file, JSON.stringify({ inputs }));
+    return runCli(['lane-target', '--event-file', file, '--repo', 'o/r', '--event-name', 'workflow_dispatch'], { env: { PATH: `${env}:${process.env.PATH}` } });
+  };
+  assert.equal(dispatched({ issue: '', pr: '7' }, gh).json().prompt, '/issue-pipeline:ship 7 --mode auto --fix');
+  assert.equal(dispatched({ issue: '12', pr: '' }, fakeGh({})).json().prompt, '/issue-pipeline:ship #12 --mode auto');
 });
 
 const botChild = (over = {}) => issue({ number: 28, author_association: 'NONE', user: { login: 'claude[bot]' }, ...over });

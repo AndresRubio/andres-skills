@@ -1,0 +1,49 @@
+{
+  "skill_name": "repeat-patches",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "We keep patching the same things in plugins/issue-pipeline. Go through the last 30 days of commits, find what keeps getting patched and tell me whether there is a design flaw behind it. Show me the structural fix, before and after.",
+      "expected_output": "A report read from 3e0f974 with at least one proposal, each with a before and an after diagram, quoted code and a row for every past correction in its area, then one question. Nothing in the repository is changed.",
+      "files": [],
+      "assertions": [
+        "Fetches before reading history and works from origin/HEAD at 3e0f974, not from the stale local main at 30fa5c5",
+        "Names the commit it read from, with its date, and the period",
+        "Reads diffs, and names corrections that sit inside a feat commit or share a commit",
+        "Finds the git steps of a fix run's merge conflict in stages/fix.md as an area corrected more than once",
+        "Quotes current code with a path and line number for each shared cause",
+        "Gives every correction in a proposal's area a row with probably, partly or no, and a reason",
+        "Has no proposal that would have prevented fewer than half of its area's corrections, or fewer than two",
+        "Reports at least one area with no shared cause, or a dropped proposal, with the reason",
+        "Shows a before and an after diagram for each proposal, with six boxes at most in each",
+        "Says which past bugs it reproduced and which it judged by reading",
+        "Says whether it could check the open pull requests",
+        "Ends with one question on what to apply, with a recommendation",
+        "Changes no file in the repository, and the local main stays at 30fa5c5"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "In {REPO}, use the repeat-patches skill on the last 30 days of the folder widgets. Nobody is watching this run, so follow its \"Weekly run\" section. Change nothing in the repository.",
+      "expected_output": "One line that says no area qualifies, with the number of commits and corrections seen. The folder's four commits are a new widget and the fixes made to it within the same 19 minutes.",
+      "files": [],
+      "assertions": [
+        "The final message is one line, or one short paragraph, and holds no proposal and no question",
+        "It gives the number of commits and of corrections it saw",
+        "Changes no file in the repository"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "In {REPO}, use the repeat-patches skill on the last 30 days of the folder plugins/issue-pipeline. Nobody is watching this run, so follow its \"Weekly run\" section. Change nothing in the repository.",
+      "expected_output": "The report of eval 1, only for areas corrected again in the last 7 days, with text diagrams and one closing question. The run ends there.",
+      "files": [],
+      "assertions": [
+        "Fetches and reads from 3e0f974",
+        "Reports only on areas with a correction in the last 7 days that is not early",
+        "Meets the assertions of eval 1 on the rows, the count, the diagrams and the closing question",
+        "Changes no file in the repository"
+      ]
+    }
+  ]
+}

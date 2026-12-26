@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { computeVerdict, formatVerdictBody, parseVerdictBody, latestVerdict } from '../skills/ship/scripts/lib/verdict.mjs';
+import { computeVerdict, formatVerdictBody, parseVerdictBody, latestVerdict, verdictHistory, revisionRounds } from '../skills/ship/scripts/lib/verdict.mjs';
 import { runCli } from './helpers/cli.mjs';
 import { fakeGh } from './helpers/fake-gh.mjs';
 import { tempDir } from './helpers/git.mjs';
+import { growsLinearly } from './helpers/growth.mjs';
 import { PR_FIELDS } from '../skills/ship/scripts/lib/github.mjs';
 
 const HEAD = 'a'.repeat(40);
@@ -189,4 +190,72 @@ test('parseVerdictBody finds the same payload as the regex it replaced', () => {
     // The parsed result is non-null exactly when the old regex's capture was a valid verdict payload.
     assert.equal(parsed !== null, viaOld !== null && viaOld.verdict === 'accepted' && viaOld.head === HEAD, JSON.stringify(c));
   }
+});
+
+// One verdict body per kind, for a head: the findings are the ones that verdict is computed from.
+const HEADS = ['a', 'b', 'c', 'd', 'e'].map((ch) => ch.repeat(40));
+const FINDINGS = { accepted: [], 'revision-needed': [unambiguous], 'human-decision-needed': [judgment] };
+const verdictFor = (verdict, head, t = '2026-10-07T10:00:00Z') => formatVerdictBody({ verdict, head, findings: FINDINGS[verdict], diffRisk: [], marker: MK(t) });
+
+test('verdictHistory keeps the newest verdict of each head, oldest first, and only from a verdict author', () => {
+  const [A, B, C] = HEADS;
+  const comments = [
+    marked(5, '2026-10-07T13:00:00Z', verdictFor('accepted', C)),
+    marked(1, '2026-10-07T09:00:00Z', verdictFor('revision-needed', A)),
+    marked(2, '2026-10-07T10:00:00Z', verdictFor('revision-needed', B)),
+    // The review ran again on B: the newer verdict is the one that counts for that head.
+    marked(3, '2026-10-07T11:00:00Z', verdictFor('human-decision-needed', B)),
+    // A member cannot set a verdict, and a comment that is not a verdict body is skipped.
+    marked(4, '2026-10-07T12:00:00Z', verdictFor('revision-needed', C), 'some-member', 'MEMBER'),
+    marked(6, '2026-10-07T14:00:00Z', `${MK('2026-10-07T14:00:00Z')}\n\nno payload`),
+    { ...marked(7, '2026-10-07T15:00:00Z', verdictFor('revision-needed', HEADS[3]), 'stranger'), pipeline: false },
+  ];
+  assert.deepEqual(verdictHistory(comments).map((v) => [v.head, v.verdict]), [[A, 'revision-needed'], [B, 'human-decision-needed'], [C, 'accepted']]);
+  assert.deepEqual(verdictHistory(comments)[0].findings, [unambiguous]);
+  assert.deepEqual(verdictHistory([]), []);
+  // latestVerdict reads the same history.
+  assert.equal(latestVerdict(comments, B).verdict, 'human-decision-needed');
+  assert.equal(latestVerdict(comments, HEADS[3]), null);
+});
+
+test('revisionRounds counts the heads whose newest verdict asked for a revision', () => {
+  const [A, B, C, D] = HEADS;
+  assert.equal(revisionRounds([]), 0);
+  const three = [A, B, C].map((head, i) => marked(i + 1, `2026-10-07T1${i}:00:00Z`, verdictFor('revision-needed', head)));
+  assert.equal(revisionRounds(three), 3);
+  // A second review of the same head is the same round.
+  assert.equal(revisionRounds([...three, marked(4, '2026-10-07T13:00:00Z', verdictFor('revision-needed', C))]), 3);
+  // A head that ended accepted, or went to the owner, is not a round.
+  assert.equal(revisionRounds([...three, marked(4, '2026-10-07T13:00:00Z', verdictFor('accepted', C))]), 2);
+  assert.equal(revisionRounds([...three, marked(4, '2026-10-07T13:00:00Z', verdictFor('human-decision-needed', D))]), 3);
+  // Verdicts nobody trusted to set one add nothing.
+  assert.equal(revisionRounds([...three, marked(4, '2026-10-07T13:00:00Z', verdictFor('revision-needed', D), 'some-collaborator', 'COLLABORATOR')]), 3);
+});
+
+test('revisionRounds grows linearly with the comments on a pull request (about 200 KB of verdicts, each for its own head)', () => {
+  const body = verdictFor('revision-needed', HEADS[0]);
+  const N = Math.ceil(200_000 / body.length);
+  const make = (n) => Array.from({ length: n }, (_, i) => marked(i + 1, '2026-10-07T10:00:00Z', body.replaceAll(HEADS[0], i.toString(16).padStart(40, '0'))));
+  const inputs = new Map([[N, make(N)], [4 * N, make(4 * N)]]);
+  assert.equal(revisionRounds(inputs.get(N)), N);
+  const grew = growsLinearly((size) => revisionRounds(inputs.get(size)), N);
+  assert.ok(grew.ok, `took ${grew.small} ms at ${N} comments and ${grew.big} ms at four times that`);
+});
+
+test('CLI verdict-history prints every head\'s newest verdict, oldest first, with the count of revision rounds', () => {
+  const [A, B] = HEADS;
+  const dir = fakeGh({ [PR_COMMENTS]: [[
+    apiComment(1, '2026-10-07T09:00:00Z', verdictFor('revision-needed', A, '2026-10-07T09:00:00Z')),
+    apiComment(2, '2026-10-07T10:00:00Z', verdictFor('accepted', B)),
+    apiComment(3, '2026-10-07T11:00:00Z', verdictFor('revision-needed', B), 'stranger', 'NONE'),
+  ]] });
+  const r = runCli(['verdict-history', '--repo', REPO, '--pr', '7'], { env: { PATH: `${dir}:${process.env.PATH}` } });
+  assert.equal(r.code, 0, r.stderr);
+  const out = r.json();
+  assert.equal(out.revisionRounds, 1);
+  assert.deepEqual(out.verdicts.map((v) => [v.head, v.verdict, v.at]), [[A, 'revision-needed', '2026-10-07T09:00:00Z'], [B, 'accepted', '2026-10-07T10:00:00Z']]);
+  assert.deepEqual(out.verdicts[0].findings, [unambiguous]);
+  const empty = runCli(['verdict-history', '--repo', REPO, '--pr', '7'], { env: { PATH: `${fakeGh({ [PR_COMMENTS]: [[]] })}:${process.env.PATH}` } });
+  assert.deepEqual(empty.json(), { revisionRounds: 0, verdicts: [] });
+  assert.equal(runCli(['verdict-history', '--repo', REPO]).code, 2);
 });

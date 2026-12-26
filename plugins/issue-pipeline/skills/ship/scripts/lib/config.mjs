@@ -12,10 +12,12 @@ export const DEFAULTS = Object.freeze({
   localOnlyPaths: [],
   maxParallel: 2,
   maxPrSize: { files: 25, lines: 800 },
+  maxFixRounds: 3,
   lockTtlHours: 3,
   preview: null,
   hydrateHosts: ['github.com'],
   autoMerge: false,
+  postMergeReview: false,
 });
 
 const KNOWN = new Set(['tracker', ...Object.keys(DEFAULTS)]);
@@ -42,6 +44,7 @@ export function validateConfig(raw) {
   if ('maxPrSize' in raw && !(raw.maxPrSize && isPosInt(raw.maxPrSize.files) && isPosInt(raw.maxPrSize.lines))) {
     problems.push('"maxPrSize" must be { "files": integer >= 1, "lines": integer >= 1 }');
   }
+  if ('maxFixRounds' in raw && !isPosInt(raw.maxFixRounds)) problems.push('"maxFixRounds" must be an integer >= 1');
   if ('lockTtlHours' in raw && !(typeof raw.lockTtlHours === 'number' && raw.lockTtlHours > 0)) {
     problems.push('"lockTtlHours" must be a number > 0');
   }
@@ -50,7 +53,9 @@ export function validateConfig(raw) {
     problems.push('"preview.command" must be a string containing {port}');
   }
   if ('hydrateHosts' in raw && !isStringArray(raw.hydrateHosts)) problems.push('"hydrateHosts" must be an array of non-empty strings');
-  if ('autoMerge' in raw && typeof raw.autoMerge !== 'boolean') problems.push('"autoMerge" must be a boolean');
+  for (const k of ['autoMerge', 'postMergeReview']) {
+    if (k in raw && typeof raw[k] !== 'boolean') problems.push(`"${k}" must be a boolean`);
+  }
   if (problems.length) throw new ConfigError(`invalid pipeline.json: ${problems.join('; ')}`);
   const config = { ...DEFAULTS, ...raw };
   return { ...config, protectedPathsEffective: [...ALWAYS_PROTECTED, ...config.protectedPaths] };

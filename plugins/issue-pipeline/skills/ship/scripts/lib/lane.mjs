@@ -1,8 +1,10 @@
 import { TRUSTED, issueTrusted } from './lock.mjs';
 import { parseMarker } from './marker.mjs';
+import { isPipelineBranch } from './naming.mjs';
 
 const no = (reason) => ({ run: false, reason });
 const yes = (prompt, key) => ({ run: true, prompt, key, concurrency: `ship-${key}` });
+const isNumber = (raw) => typeof raw === 'string' && /^[1-9]\d*$/.test(raw);
 const names = (labels) => (labels ?? []).map((l) => (typeof l === 'string' ? l : l.name));
 // parent is the split parent of a bot-written issue, fetched by the caller from the API and never from the payload.
 const authorTrusted = (issue, parent) => issueTrusted({ number: issue.number, author: issue.user?.login ?? null, authorAssociation: issue.author_association, parent });
@@ -42,21 +44,23 @@ export function laneTarget({ name, payload }, { openPrs = [], parent = null } = 
       ? yes(`/issue-pipeline:ship ${pr.number} --mode auto --fix`, String(issue.number))
       : yes(`/issue-pipeline:ship #${issue.number} --mode auto`, String(issue.number));
   }
-  if (name === 'pull_request' && payload.action === 'labeled') {
-    const pr = payload.pull_request;
-    if (payload.label?.name !== 'pipeline-fix') return no('label is not pipeline-fix');
-    if (pr.state !== 'open') return no('pull request is not open');
-    if (pr.head?.repo?.full_name !== pr.base?.repo?.full_name) return no('pull request is from a fork');
-    if (!String(pr.head?.ref ?? '').startsWith('pipeline/')) return no('not a pipeline branch');
+  // pipeline-ready dispatches pipeline-ship: its sweep with an issue number, its gate with the number
+  // of a pull request that needs a fix run. GitHub sends an input left out as an empty string. Only
+  // users with write access, or the workflow token, can dispatch; stage 0 still checks the issue's
+  // eligibility, and the pull request is looked up among the repository's open ones here, because
+  // the fix session runs its code.
+  if (name === 'workflow_dispatch') {
+    const issue = payload.inputs?.issue || null;
+    const number = payload.inputs?.pr || null;
+    if ((issue === null) === (number === null)) return no('workflow_dispatch needs an issue or a pull request number, and only one of them');
+    if (!isNumber(issue ?? number)) return no('workflow_dispatch needs a positive number');
+    if (issue !== null) return yes(`/issue-pipeline:ship #${issue} --mode auto`, issue);
+    const pr = openPrs.find((p) => p.number === Number(number));
+    if (!pr) return no(`${number} is not an open pull request`);
+    if (pr.isCrossRepository !== false) return no('pull request is from a fork');
+    if (!isPipelineBranch(pr.headRefName)) return no('not a pipeline branch');
     if (names(pr.labels).includes('needs-local')) return no('needs-local PRs are fixed only by the local runner');
     return yes(`/issue-pipeline:ship ${pr.number} --mode auto --fix`, `PR-${pr.number}`);
-  }
-  // The sweep (pipeline-ready) dispatches pipeline-ship with an issue number. Only users with write
-  // access, or the workflow token, can dispatch; stage 0 still checks the issue's eligibility.
-  if (name === 'workflow_dispatch') {
-    const raw = payload.inputs?.issue;
-    if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw)) return no('workflow_dispatch needs a positive issue number input');
-    return yes(`/issue-pipeline:ship #${raw} --mode auto`, raw);
   }
   return no(`event ${name}/${payload.action ?? ''} is not routed`);
 }

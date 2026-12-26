@@ -5,13 +5,15 @@ import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { renderWorkflow, defaultVars } from '../skills/ship/scripts/lib/setup.mjs';
 import { tempDir } from './helpers/git.mjs';
+import { find } from './helpers/text.mjs';
 
 const tpl = (name) => readFileSync(new URL(`../templates/github/${name}`, import.meta.url), 'utf8');
 const rendered = (name) => renderWorkflow(tpl(name), defaultVars());
 
 // The Claude step names the action by commit, with the release it belongs to in a comment.
 const CLAUDE_USES = String.raw`uses: anthropics\/claude-code-action@[0-9a-f]{40} # v\d+\.\d+\.\d+`;
-const CLAUDE_WORKFLOWS = ['pipeline-ship.yml', 'pipeline-review.yml', 'pipeline-score.yml'];
+const CLAUDE_WORKFLOWS = ['pipeline-ship.yml', 'pipeline-review.yml', 'pipeline-score.yml', 'pipeline-postmerge.yml'];
+const ALL_WORKFLOWS = [...CLAUDE_WORKFLOWS, 'pipeline-ready.yml'];
 
 test('every Claude step pins the action to one commit, never to a tag that can move', () => {
   // The tag @v1 moved four times on 2026-11-12, and one of those builds started denying node and
@@ -21,9 +23,10 @@ test('every Claude step pins the action to one commit, never to a tag that can m
     const uses = [...rendered(name).matchAll(/^\s+uses: anthropics\/claude-code-action@(.*)$/gm)].map((m) => m[1]);
     assert.equal(uses.length, 1, `${name}: one Claude step`);
     assert.match(uses[0], /^[0-9a-f]{40} # v\d+\.\d+\.\d+$/, `${name}: a full commit and its release`);
+    assert.match(tpl(name), /change this line in the four pipeline workflows/, name);
     return uses[0];
   });
-  assert.deepEqual(refs, [refs[0], refs[0], refs[0]], 'the three workflows run the same build');
+  assert.equal(new Set(refs).size, 1, 'the four workflows run the same build');
 });
 
 test('pipeline-review: job and check are both named pipeline-review; it never approves; the status step runs unless cancelled', () => {
@@ -60,7 +63,6 @@ test('pipeline-ship: routes with lane-target, runs the action only when run is t
   const t = rendered('pipeline-ship.yml');
   assert.match(t, /issues:\n\s+types: \[labeled\]/);
   assert.match(t, /issue_comment:\n\s+types: \[created\]/);
-  assert.match(t, /pull_request:\n\s+types: \[labeled\]/);
   assert.match(t, /pipeline\.mjs" lane-target --event-file "\$GITHUB_EVENT_PATH" --event-name "\$\{\{ github\.event_name \}\}" --repo/);
   assert.match(t, /if: needs\.route\.outputs\.run == 'true'/);
   assert.match(t, /prompt: \$\{\{ needs\.route\.outputs\.prompt \}\}/);
@@ -74,7 +76,7 @@ test('pipeline-ship: routes with lane-target, runs the action only when run is t
 });
 
 test('no workflow edits .github/workflows or merges', () => {
-  for (const name of ['pipeline-ship.yml', 'pipeline-review.yml', 'pipeline-ready.yml']) {
+  for (const name of ALL_WORKFLOWS) {
     // The --disallowedTools lists name `gh pr merge` in order to forbid it; only invocations count.
     const t = rendered(name).split('\n').filter((line) => !/--disallowedTools/.test(line)).join('\n');
     assert.doesNotMatch(t, /gh pr merge/, name);
@@ -93,7 +95,7 @@ test('ship and review jobs set origin/HEAD right after the target-repo checkout 
 
 test('pipeline-ready warns when PIPELINE_TOKEN is missing, before deciding, and still falls back to the default token', () => {
   const t = rendered('pipeline-ready.yml');
-  const warn = t.indexOf('PIPELINE_TOKEN is not set; fix requests and branch updates will not trigger workflows');
+  const warn = t.indexOf('PIPELINE_TOKEN is not set; branch updates will not trigger workflows');
   assert.ok(warn > 0, 'missing warning');
   assert.ok(warn < t.indexOf('name: Decide and act'), 'the warning must come before Decide and act');
   // The secrets context is not available in a step-level if:, so the check runs in the shell.
@@ -108,7 +110,7 @@ test('pipeline-ready warns when PIPELINE_TOKEN is missing, before deciding, and 
 // on the first sandbox run a plain `npm test` failed with 59 files that were not the repo's.
 test('every workflow clones the pinned plugin outside the workspace and calls its CLI from there', () => {
   const home = '$RUNNER_TEMP/issue-pipeline-plugin';
-  for (const name of ['pipeline-ship.yml', 'pipeline-review.yml', 'pipeline-ready.yml', 'pipeline-score.yml']) {
+  for (const name of ALL_WORKFLOWS) {
     const t = rendered(name);
     assert.doesNotMatch(t, /\.issue-pipeline-plugin/, name);
     assert.doesNotMatch(t, /repository: AndresRubio\/andres-skills/, name);
@@ -122,7 +124,7 @@ test('every workflow clones the pinned plugin outside the workspace and calls it
 // The plugins the README requires, whose skills the ship stages name: folder and repository.
 const SHIP_PLUGINS = { superpowers: 'https://github.com/obra/superpowers.git', 'mattpocock-skills': 'https://github.com/mattpocock/skills.git' };
 const PLUGIN_STEP = '- name: Fetch the plugins the stages use';
-const pluginScript = () => rendered('pipeline-ship.yml').match(new RegExp(`^ {6}${PLUGIN_STEP}\\n {8}run: \\|\\n((?: {10}.*\\n)+)`, 'm'))?.[1].replace(/^ {10}/gm, '') ?? '';
+const pluginScript = () => find(rendered('pipeline-ship.yml'), new RegExp(`^ {6}${PLUGIN_STEP}\\n {8}run: \\|\\n((?: {10}.*\\n)+)`, 'm')).replace(/^ {10}/gm, '');
 
 test('the ship job fetches the plugins its stages use at a pinned commit, before Claude starts; nothing else does', () => {
   const pins = [...pluginScript().matchAll(/^fetch_plugin (\S+) (\S+) [0-9a-f]{40} # v\d+\.\d+\.\d+$/gm)].map(([, dir, url]) => [dir, url]);
@@ -130,8 +132,8 @@ test('the ship job fetches the plugins its stages use at a pinned commit, before
   const t = rendered('pipeline-ship.yml');
   const [job, step, claude] = ['\n  ship:\n', PLUGIN_STEP, 'uses: anthropics/claude-code-action@'].map((text) => t.indexOf(text));
   assert.ok(job < step && step < claude, 'in the ship job, before Claude');
-  // The route job runs no agent, and the review and score skills name no other plugin.
-  for (const text of [t.slice(0, job), ...['pipeline-review.yml', 'pipeline-ready.yml', 'pipeline-score.yml'].map(rendered)]) {
+  // The route job runs no agent, and the review, score and postmerge skills name no other plugin.
+  for (const text of [t.slice(0, job), ...ALL_WORKFLOWS.filter((name) => name !== 'pipeline-ship.yml').map(rendered)]) {
     assert.doesNotMatch(text, /superpowers|mattpocock/);
   }
 });
@@ -160,17 +162,18 @@ test('the plugin step checks each commit out under RUNNER_TEMP, and fails when o
   for (const url of Object.values(SHIP_PLUGINS)) assert.equal(run(`--depth 1 ${url}`).status, 128, url);
 });
 
-test('both agent lanes run at --effort high, never max (token-leaks amendment D)', () => {
-  for (const name of ['pipeline-ship.yml', 'pipeline-review.yml']) {
+test('the agent lanes and the post-merge review run at --effort high, never max (token-leaks amendment D)', () => {
+  for (const name of ['pipeline-ship.yml', 'pipeline-review.yml', 'pipeline-postmerge.yml']) {
     const t = rendered(name);
     assert.match(t, /claude_args: \|\n(?:\s+--[^\n]+\n)*\s+--effort high\n/, name);
     assert.doesNotMatch(t, /--effort max/, name);
   }
 });
 
-test('pipeline-ship: a workflow_dispatch with an issue input is routed like the other events', () => {
+test('pipeline-ship: a dispatch names an issue or a pull request, and nothing starts it from a pull request event', () => {
   const t = rendered('pipeline-ship.yml');
-  assert.match(t, /^  workflow_dispatch:\n    inputs:\n      issue:\n[\s\S]*?required: true\n\s+type: string/m);
+  assert.match(t, /^  workflow_dispatch:\n    inputs:\n      issue:\n        description: .*\n        required: false\n        type: string\n      pr:\n        description: .*\n        required: false\n        type: string\n/m);
+  assert.doesNotMatch(t, /^  pull_request/m);
 });
 
 test('pipeline-ready: the sweep runs on schedule, by hand and on a merged pipeline/* PR, and may dispatch workflows', () => {
@@ -207,10 +210,11 @@ test('pipeline-ship allows both claude[bot] and github-actions[bot], which a swe
   assert.deepEqual(bots, ['claude[bot]', 'github-actions[bot]']);
 });
 
-test('pipeline-score allows github-actions[bot], which a pipeline-ready dispatch without PIPELINE_TOKEN runs as', () => {
-  const t = rendered('pipeline-score.yml');
-  const bots = t.match(/^\s+allowed_bots: "([^"]*)"$/m)[1].split(',');
-  assert.ok(bots.includes('github-actions[bot]'), bots.join(','));
+test('the workflows pipeline-ready dispatches allow github-actions[bot], which a dispatch without PIPELINE_TOKEN runs as', () => {
+  for (const name of ['pipeline-score.yml', 'pipeline-postmerge.yml']) {
+    const bots = rendered(name).match(/^\s+allowed_bots: "([^"]*)"$/m)[1].split(',');
+    assert.ok(bots.includes('github-actions[bot]'), `${name}: ${bots.join(',')}`);
+  }
 });
 
 test('pipeline-score blocks gh pr edit like pipeline-review does', () => {
@@ -245,6 +249,7 @@ test('the agent loads its plugins from the pinned clones, never the marketplace 
     'pipeline-ship.yml': [own, ...Object.keys(SHIP_PLUGINS).map((dir) => `$TEMP/${dir}`)],
     'pipeline-review.yml': [own],
     'pipeline-score.yml': [own],
+    'pipeline-postmerge.yml': [own],
   };
   for (const [name, dirs] of Object.entries(expected)) {
     assert.doesNotMatch(rendered(name), /plugin_marketplaces:|^\s+plugins:/m, name);
@@ -269,6 +274,7 @@ test('each workflow passes Claude whole flags, the tools its skill needs and the
     },
     'pipeline-review.yml': { allowed: readAndReport, disallowed: [...noReview, ...waits] },
     'pipeline-score.yml': { allowed: readAndReport, disallowed: [...noReview, 'Edit', ...waits] },
+    'pipeline-postmerge.yml': { allowed: readAndReport, disallowed: [...noReview, 'Bash(gh issue create:*)', 'Bash(gh issue edit:*)', ...waits] },
   };
   for (const [name, { allowed, disallowed }] of Object.entries(expected)) {
     const words = shellWords(claudeArgs(rendered(name)));
@@ -297,14 +303,14 @@ test('every Claude step runs with background tasks off, so the session cannot en
   }
 });
 
-test('the review and the fix run may run the code of a pipeline pull request, and only of one', () => {
+test('the review may run the code of a pipeline pull request, and only of one', () => {
   // Since 2026-11-12 claude-code-action denies node, npm, shells and other commands that run code
   // from the checkout on a pull request whose author has no write access, and it counts every bot
   // as such an author. The pipeline's pull requests are opened by a bot, so with the default on
   // the review cannot call the pipeline CLI or re-run the evidence (pull requests 28 and 29 of the
   // sandbox ended as human-decision-needed that way). The switch is off only where the workflow
   // has already checked that the branch is the pipeline's own, in this repository.
-  const withBlock = (name) => rendered(name).match(new RegExp(`${CLAUDE_USES}\\n        env:\\n(?:          .*\\n)+?        with:\\n((?:          .*\\n)+)`))?.[1] ?? '';
+  const withBlock = (name) => find(rendered(name), new RegExp(`${CLAUDE_USES}\\n        env:\\n(?:          .*\\n)+?        with:\\n((?:          .*\\n)+)`));
   const review = rendered('pipeline-review.yml');
   assert.match(withBlock('pipeline-review.yml'), /^          restrict_untrusted_prs: "false"$/m);
   // The whole condition, word for word: an `||` anywhere in it would let a fork's pipeline/x branch through.
@@ -313,16 +319,16 @@ test('the review and the fix run may run the code of a pipeline pull request, an
   // And the only trigger is pull_request, which runs a fork's pull request without this repository's secrets.
   const triggers = (text) => text.slice(text.indexOf('\non:\n'), text.indexOf('\npermissions:'));
   assert.equal(triggers(review), '\non:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n');
-  // The only pull request event the router lets through to the ship job is a pipeline-fix label on
-  // a pipeline/* branch of this repository (lane.test.mjs), and the job runs on the router's word alone.
+  // The ship job runs on the router's word alone, and the router checks the pull request a fix run is
+  // for (lane.test.mjs).
   const ship = rendered('pipeline-ship.yml');
-  assert.match(withBlock('pipeline-ship.yml'), /^          restrict_untrusted_prs: "false"$/m);
   assert.match(ship, /^  ship:\n    needs: route\n    if: needs\.route\.outputs\.run == 'true'$/m);
-  assert.match(triggers(ship), /^  pull_request:\n    types: \[labeled\]$/m);
-  assert.doesNotMatch(triggers(ship), /pull_request_target|workflow_run/);
-  // Scoring is dispatched by hand or by pipeline-ready, never by a pull request event, so there is nothing to turn off.
-  assert.doesNotMatch(rendered('pipeline-score.yml'), /restrict_untrusted_prs/);
-  assert.doesNotMatch(rendered('pipeline-score.yml'), /^  pull_request/m);
+  assert.doesNotMatch(triggers(ship), /^  (pull_request|workflow_run)/m);
+  // No pull request event starts the other three, so there is nothing to turn off.
+  for (const name of ['pipeline-ship.yml', 'pipeline-score.yml', 'pipeline-postmerge.yml']) {
+    assert.doesNotMatch(rendered(name), /restrict_untrusted_prs/, name);
+    assert.doesNotMatch(rendered(name), /^  pull_request/m, name);
+  }
 });
 
 test('pipeline-ship checks in code that the session started, against the pipeline home the Claude step used', () => {
@@ -342,20 +348,26 @@ test('pipeline-ship checks in code that the session started, against the pipelin
   assert.match(afterClaude, /if: \$\{\{ always\(\) \}\}\n\s+env:\n\s+GH_TOKEN: \$\{\{ github\.token \}\}\n[\s\S]*?KEY: \$\{\{ needs\.route\.outputs\.key \}\}\n\s+run: node "\S*pipeline\.mjs" ship-status --home "\$ISSUE_PIPELINE_HOME" --repo \$\{\{ github\.repository \}\} --key "\$KEY" --since "\$ATTEMPT_STARTED" --execution-file "\$RUNNER_TEMP\/claude-execution-output\.json" --post-missing$/m);
 });
 
-test('pipeline-ship keeps the session log as an artifact, and only from a private repository', () => {
-  const t = rendered('pipeline-ship.yml');
-  const ship = t.slice(t.indexOf('\n  ship:\n'));
-  const step = ship.slice(ship.indexOf('- name: Keep the session log'));
-  assert.ok(ship.indexOf('- name: Keep the session log') > ship.indexOf('uses: anthropics/claude-code-action@'), 'after the Claude step');
-  // claude-code-action hides the session because a public repository's logs are public; the
-  // artifact would undo that, so it is uploaded only where only collaborators can read it.
-  assert.match(step, /^        if: \$\{\{ always\(\) && github\.event\.repository\.private \}\}$/m);
-  assert.match(step, /^        uses: actions\/upload-artifact@v4$/m);
-  assert.match(step, /^          path: \$\{\{ runner\.temp \}\}\/claude-execution-output\.json$/m);
-  assert.match(step, /^          name: session-log-attempt-\$\{\{ github\.run_attempt \}\}$/m);
-  assert.match(step, /^          retention-days: 7$/m);
-  assert.match(step, /^          if-no-files-found: ignore$/m);
-  assert.equal((t.match(/upload-artifact/g) ?? []).length, 1);
+test('the ship run and the post-merge review keep the session log as an artifact, and only from a private repository', () => {
+  const conditions = {
+    'pipeline-ship.yml': 'always() && github.event.repository.private',
+    'pipeline-postmerge.yml': "always() && github.event.repository.private && steps.merge.outputs.review == 'true'",
+  };
+  for (const name of ALL_WORKFLOWS) assert.equal((rendered(name).match(/upload-artifact/g) ?? []).length, name in conditions ? 1 : 0, name);
+  for (const [name, condition] of Object.entries(conditions)) {
+    const t = rendered(name);
+    const start = t.indexOf('- name: Keep the session log');
+    assert.ok(start > t.indexOf('uses: anthropics/claude-code-action@'), `${name}: after the Claude step`);
+    const step = t.slice(start);
+    // claude-code-action hides the session because a public repository's logs are public; the
+    // artifact would undo that, so it is uploaded only where only collaborators can read it.
+    assert.equal(step.match(/^        if: \$\{\{ (.*) \}\}$/m)[1], condition, name);
+    assert.match(step, /^        uses: actions\/upload-artifact@v4$/m);
+    assert.match(step, /^          path: \$\{\{ runner\.temp \}\}\/claude-execution-output\.json$/m);
+    assert.match(step, /^          name: session-log-attempt-\$\{\{ github\.run_attempt \}\}$/m);
+    assert.match(step, /^          retention-days: 7$/m);
+    assert.match(step, /^          if-no-files-found: ignore$/m);
+  }
 });
 
 test('pipeline-ready reads checks with the workflow token: checks and statuses read, ISSUE_PIPELINE_CHECKS_TOKEN only on Decide and act', () => {
@@ -365,4 +377,82 @@ test('pipeline-ready reads checks with the workflow token: checks and statuses r
   assert.match(decide, /ISSUE_PIPELINE_CHECKS_TOKEN: \$\{\{ github\.token \}\}/);
   assert.match(decide, /GH_TOKEN: \$\{\{ secrets\.PIPELINE_TOKEN \|\| github\.token \}\}/);
   assert.equal(t.match(/ISSUE_PIPELINE_CHECKS_TOKEN:/g).length, 1);
+});
+
+test('pipeline-ship gives fix mode the workflow token for its checks read: checks and statuses read, ISSUE_PIPELINE_CHECKS_TOKEN only on the Claude step', () => {
+  const t = rendered('pipeline-ship.yml');
+  assert.match(t, /\npermissions:\n  contents: write\n  issues: write\n  pull-requests: write\n  id-token: write\n(?:  #.*\n)*  actions: read\n  checks: read\n  statuses: read\n\njobs:/);
+  const run = t.slice(t.indexOf('name: Run the pipeline'), t.indexOf('name: Keep the session log'));
+  assert.match(run, /^          ISSUE_PIPELINE_CHECKS_TOKEN: \$\{\{ github\.token \}\}$/m);
+  assert.equal(t.match(/ISSUE_PIPELINE_CHECKS_TOKEN:/g).length, 1);
+});
+
+// The lines of a workflow's pull_request and pull_request_target triggers, comments left out, whichever
+// way YAML lists their types. Empty when it has neither; it throws when `on:` is not a block of events.
+function pullRequestTrigger(workflow) {
+  const on = workflow.match(/^on:[ \t]*\n((?:(?:[ \t].*)?\n)+)/m)?.[1];
+  assert.ok(on, 'the workflow has no `on:` block');
+  const lines = on.split('\n').map((line) => line.replace(/(^|\s)#.*$/, '')).filter((line) => line.trim());
+  let inside = false;
+  return lines.filter((line) => {
+    if (/^ {2}\S/.test(line)) inside = /^ {2}["']?pull_request(_target)?["']?:/.test(line);
+    return inside;
+  }).join('\n');
+}
+
+test('no pipeline workflow runs on an edited pull request, so the fix run rewriting the description starts nothing', () => {
+  const triggers = Object.fromEntries(ALL_WORKFLOWS.map((name) => [name, pullRequestTrigger(rendered(name))]));
+  assert.deepEqual(Object.keys(triggers).filter((name) => triggers[name]).sort(), ['pipeline-ready.yml', 'pipeline-review.yml']);
+  for (const [name, trigger] of Object.entries(triggers)) assert.doesNotMatch(trigger, /\bedited\b/, name);
+});
+
+const ascending = (text, ...parts) => {
+  const found = parts.map((part) => text.indexOf(part));
+  assert.ok(found.every((at, i) => at !== -1 && (i === 0 || found[i - 1] < at)), `${parts.join(' | ')}: ${found.join(', ')}`);
+};
+
+test('pipeline-ready dispatches the post-merge reviews after the sweep, on the same events, with the same token', () => {
+  const t = rendered('pipeline-ready.yml');
+  ascending(t, 'pipeline.mjs" ready', 'pipeline.mjs" sweep', 'pipeline.mjs" postmerge-dispatch');
+  const stepNamed = (name) => t.slice(t.indexOf(`- name: ${name}`)).split('\n      - ')[0];
+  const [sweep, dispatch] = [stepNamed('Sweep deferred and waiting issues'), stepNamed('Dispatch post-merge reviews')];
+  const condition = (text) => text.match(/^ {8}if: (.*)$/m)[1];
+  assert.equal(condition(dispatch), condition(sweep));
+  assert.match(dispatch, /GH_TOKEN: \$\{\{ secrets\.PIPELINE_TOKEN \|\| github\.token \}\}/);
+  assert.match(dispatch, /pipeline\.mjs" postmerge-dispatch --repo-root \. --repo \$\{\{ github\.repository \}\}$/m);
+});
+
+test('pipeline-postmerge: dispatched only, checks its input, asks for no more than it needs, one run per pull request at a time', () => {
+  const t = rendered('pipeline-postmerge.yml');
+  assert.equal(t.slice(t.indexOf('\non:\n'), t.indexOf('\npermissions:')), '\non:\n  workflow_dispatch:\n    inputs:\n      pr:\n        description: Merged pull request number to review\n        required: true\n        type: string\n');
+  assert.match(t, /case "\$PR" in ''\|\*\[!0-9\]\*\) exit 1;; esac/);
+  assert.match(t, /\npermissions:\n  contents: read\n  pull-requests: write\n  issues: read\n  id-token: write\n\nconcurrency:\n  group: pipeline-postmerge-\$\{\{ inputs\.pr \}\}\n  cancel-in-progress: false\n/);
+  assert.equal(t.match(/^ *permissions:/gm).length, 1, 'no job widens them');
+});
+
+test('pipeline-postmerge: Opus 5.5 with an 8 dollar ceiling, under a limit of its own shorter than the job limit', () => {
+  const t = rendered('pipeline-postmerge.yml');
+  assert.match(t, /prompt: "\/issue-pipeline:postmerge \$\{\{ inputs\.pr \}\}"/);
+  assert.match(t, /^ +--model claude-opus-5-5$/m);
+  assert.match(t, /^ +--max-budget-usd 8$/m);
+  assert.match(t, /ISSUE_PIPELINE_GUARD: '1'/);
+  // A job that reaches its own limit counts as cancelled, and the last step does not run then. So the
+  // session has to be stopped first, with time left for that step.
+  const job = Number(t.match(/^ {4}timeout-minutes: (\d+)$/m)[1]);
+  const session = Number(t.slice(t.indexOf('- name: Review the merge')).match(/^ {8}timeout-minutes: (\d+)$/m)[1]);
+  assert.ok(session + 10 <= job, `${session} of ${job} minutes`);
+});
+
+test('pipeline-postmerge: the free check runs first and gates every later step, and the last one leaves a comment unless cancelled', () => {
+  const t = rendered('pipeline-postmerge.yml');
+  ascending(t, 'run: case "$PR"', 'ATTEMPT_STARTED=$(date', 'pipeline.mjs" postmerge-status', 'uses: actions/checkout@v4', 'npm ci', 'uses: anthropics/claude-code-action@', '--post-missing');
+  const steps = t.slice(t.indexOf('\n    steps:\n')).split('\n      - ').slice(1);
+  const check = steps.findIndex((s) => s.includes('id: merge'));
+  assert.match(steps[check], /echo "review=\$\(echo "\$out" \| node -e .*\.review.*\)" >> "\$GITHUB_OUTPUT"/);
+  for (const s of steps.slice(check + 1)) assert.match(s, /if: .*steps\.merge\.outputs\.review == 'true'/, s.split('\n')[0]);
+  const last = steps.at(-1);
+  assert.match(last, /^ {8}if: \$\{\{ !cancelled\(\) && steps\.merge\.outputs\.review == 'true' \}\}$/m);
+  assert.match(last, /postmerge-status --repo \$\{\{ github\.repository \}\} --pr "\$PR" --post-missing --since "\$ATTEMPT_STARTED"$/m);
+  assert.match(last, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+  assert.match(steps.find((s) => s.startsWith('uses: actions/checkout@v4')), /fetch-depth: 0/);
 });

@@ -26,11 +26,11 @@ WT, BASE_SHA, `$RUN_DIR/checks.txt`, `$RUN_DIR/config.json` (`preview`), `docs/p
    7. If `screenshot` fails for any reason, write "Visual check needed: screenshot failed: <the error>" and carry on.
 6. **If yes and there's no `preview`:** write "Visual check needed: no preview command configured." **If no:** write "Not applicable."
 7. Under "Departures from spec", list every place the implementation differs from spec.md and why, or write "None."
-8. Tick stage 7. Commit (`docs(pipeline): evidence for #<NUMBER>`) and push: `git push origin "$BRANCH"`.
+8. Tick stage 7. Commit (`docs(pipeline): evidence for #<NUMBER>`). In a ship run, also push: `git push origin "$BRANCH"`.
 
 ## Outputs
 
-evidence.md (Commands, Revert check, Visible change, Screenshots, Departures from spec), `$RUN_DIR/revert.json` and the screenshots, committed and pushed.
+evidence.md (Commands, Revert check, Visible change, Screenshots, Departures from spec), `$RUN_DIR/revert.json` and the screenshots, committed and, in a ship run, pushed.
 
 ## Automatic mode
 

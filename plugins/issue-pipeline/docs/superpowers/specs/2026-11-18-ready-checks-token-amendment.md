@@ -29,7 +29,7 @@ None of the four workflows asks for `checks: read`, so on a private repository b
 
 ## Non-goals
 
-- The fix stage. It reads `statusCheckRollup` inside the Claude session, with the Claude GitHub App's token, and that app has `checks: write` and `statuses: read`. It has not run on the private sandbox yet; watch it on the first private fix run.
+- The fix stage. It reads `statusCheckRollup` inside the Claude session, with the Claude GitHub App's token, and that app has `checks: write` and `statuses: read`. It has not run on the private sandbox yet; watch it on the first private fix run. (That run failed on this read on 2026-12-18; `2026-12-18-fix-checks-token-amendment.md` fixes it.)
 - The Modal runner and its App token.
 - Moving every read of `pipeline-ready` and the sweep to the workflow token (approach 2 below).
 

@@ -41,11 +41,11 @@ jobs:
         env:
           PIPELINE_TOKEN_SET: ${{ secrets.PIPELINE_TOKEN != '' }}
         run: |
-          if [ "$PIPELINE_TOKEN_SET" != "true" ]; then echo "::warning::PIPELINE_TOKEN is not set; fix requests and branch updates will not trigger workflows"; fi
+          if [ "$PIPELINE_TOKEN_SET" != "true" ]; then echo "::warning::PIPELINE_TOKEN is not set; branch updates will not trigger workflows"; fi
       - name: Decide and act
         env:
-          # Required for the fix lane and branch updates: a fine-grained PAT for the repo owner (contents, issues,
-          # pull-requests and actions write). Events made with the default token start no workflows; the fallback only labels and comments.
+          # Required for branch updates: a fine-grained PAT for the repo owner (contents, issues,
+          # pull-requests and actions write). With the default token a branch update starts no workflows, while a dispatch still does.
           GH_TOKEN: ${{ secrets.PIPELINE_TOKEN || github.token }}
           # PIPELINE_TOKEN is a fine-grained token, and those have no Checks permission. So the read of a pull request
           # with its checks uses this workflow's own token, with the checks and statuses read permissions above.
@@ -59,3 +59,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PIPELINE_TOKEN || github.token }}
         run: node "$RUNNER_TEMP/issue-pipeline-plugin/{{PLUGIN_SUBDIR}}skills/ship/scripts/pipeline.mjs" sweep --repo-root . --repo ${{ github.repository }}
+      # Post-merge review (spec §7.5): dispatches pipeline-postmerge for each merged pipeline PR of the last 3 days that
+      # has no result yet. It does nothing unless pipeline.json sets postMergeReview, and a failed dispatch fails nothing.
+      - name: Dispatch post-merge reviews
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'pipeline/'))) }}
+        env:
+          GH_TOKEN: ${{ secrets.PIPELINE_TOKEN || github.token }}
+        run: node "$RUNNER_TEMP/issue-pipeline-plugin/{{PLUGIN_SUBDIR}}skills/ship/scripts/pipeline.mjs" postmerge-dispatch --repo-root . --repo ${{ github.repository }}

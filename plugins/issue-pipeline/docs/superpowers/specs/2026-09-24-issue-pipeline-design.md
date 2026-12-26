@@ -25,7 +25,7 @@ The pipeline is **generic**: nothing in the core is tied to a particular repo. E
 - Replacing a repo's own CI.
 - Merging. The pipeline makes a PR `ready`; you merge it. Auto-merge is a Phase 4 option, never a default (D5).
 - Trackers other than Linear and GitHub.
-- Post-merge deploy verification, monitoring that reopens issues, standing automations (CI-failure triage, dependency audits) and automatic rollback. These are the "loop closers", listed under Phase 4 in §11 and designed later.
+- Post-merge deploy verification, monitoring that reopens issues, standing automations (CI-failure triage, dependency audits) and automatic rollback. These are the "loop closers", listed under Phase 4 in §11 and designed later, except one: the post-merge review (D21, §7.5).
 - Linear's native coding sessions. They were considered as an alternative engine for the Linear lane and will be re-evaluated in Phase 3 (§12).
 - Multi-user teams. The trust rules assume a solo owner plus optional collaborators.
 
@@ -53,6 +53,7 @@ The pipeline is **generic**: nothing in the core is tied to a particular repo. E
 | D18 | Reviewer verdicts and trust-nothing review | `pipeline-review` ends with one of three verdicts: accepted, revision needed (unambiguous findings only, fixed by a fix run) or human decision needed (any judgment call, sent to you at once without spending a fix run). The reviewer re-runs the evidence file's commands, runs the revert check, validates screenshots against acceptance criteria and flags slow or flaky tests (§7.4) | Warp's review agent (three verdicts, "do not trust the PR description"); Addy Osmani on fast, deterministic tests; user decision, 2026-10-07 |
 | D19 | Measurement | Every run writes `docs/pipeline/<KEY>/run.json` (timing, tokens, cost, outcome, size). `node "$PIPELINE" metrics` aggregates them per repo. One in four `ready` PRs is scored by haiku on task compliance and review quality; scores inform, never block (§7.5) | Warp's scorers and its cost-per-PR figure ($80 → $30); the spec recorded cost but graded nothing; user decision, 2026-10-07 |
 | D20 | Context pre-hydration | Stage 0 deterministically fetches what the trusted issue text links to (issues, PRs, permalinks, workflow runs, allow-listed URLs) into the run folder before research starts (§5.6) | Stripe's minions "deterministically run relevant MCP tools over likely-looking links before a run even starts"; user decision, 2026-10-07 |
+| D21 | Post-merge review | In a repo that sets `postMergeReview: true`, each merged pipeline PR gets one review of the code as it landed, by another model than the PR reviewer's, and one `postmerge` comment. `metrics` reports how often it found a Critical or Important defect. It informs and starts nothing: no issue, label, revert or fix run (`2026-11-19-post-merge-review-amendment.md`, §7.5) | The "recorded reviewer track record" that D5 asks for before auto-merge had no figure for how often an accepted PR was wrong; the stage comes from storytold/autocraft; user decision, 2026-12-20 |
 
 ## 3. What is reused
 
@@ -68,7 +69,7 @@ The pipeline is mostly glue: 8 of the 11 stages call a skill that is already ins
 | Verify | `superpowers:verification-before-completion` | Evidence goes into `evidence.md` |
 | Self-review | `mattpocock-skills:code-review` (two axes), `confession-box` | Base SHA and spec path passed explicitly |
 | Finish | `superpowers:finishing-a-development-branch` | In automatic mode its menu is replaced by a fixed rule: always push and open a PR |
-| Conflict fix | none | The steps are written in `stages/fix.md`; mattpocock-skills 1.3.2 has no conflict skill |
+| Conflict fix | none | The session resolves the conflict as `stages/fix.md` says; `fix-merge`, `fix-merge-commit` and `fix-merge-abort` do the git steps around it. mattpocock-skills 1.3.2 has no conflict skill |
 
 New in `issue-pipeline`: the orchestrator, the resolve/lock stage, the grading stage, the report stage, the tracker adapters, the three GitHub workflows (`pipeline-ship`, `pipeline-review`, `pipeline-ready`), the `hydrate` and `metrics` commands and the per-repo config.
 
@@ -130,9 +131,11 @@ This file is **always read from the default branch, never from a PR branch.**
   "localOnlyPaths": ["source/"],
   "maxParallel": 2,
   "maxPrSize": { "files": 25, "lines": 800 },
+  "maxFixRounds": 3,
   "lockTtlHours": 3,
   "preview": { "command": "npm run dev -- --port {port} --strictPort" },
-  "hydrateHosts": ["github.com"]
+  "hydrateHosts": ["github.com"],
+  "postMergeReview": false
 }
 ```
 
@@ -145,9 +148,11 @@ This file is **always read from the default branch, never from a PR branch.**
 | `protectedPaths` | Extra paths the ready report flags as "review with care". `.github/**`, `.claude/**` and this file are always flagged |
 | `hydrateHosts` | Phase 2b (D20). Hosts whose `https` links in trusted issue text `hydrate` may fetch. Default `["github.com"]` |
 | `autoMerge` | Phase 4 only. Absent or `false` in every earlier phase; `pipeline-ready` ignores it until Phase 4 exists (D5) |
+| `postMergeReview` | Since 0.3.13 (D21). `true` has every merged pipeline PR reviewed once after the merge (§7.5). Absent or `false`, nothing is dispatched. Older versions reject the field, so set it only once the workflows are pinned to 0.3.13 or later |
 | `localOnlyPaths` | Gitignored or local-only inputs. An issue that needs them must carry `needs-local` |
 | `maxParallel` | Maximum number of pipeline runs in progress in this repo: open `pipeline/*` PRs plus issues holding a fresh lock (§8.1) |
 | `maxPrSize` | Above this size the grade is `too-big` |
+| `maxFixRounds` | How many "revision needed" verdicts on one PR get a fix run before the next goes to you, and how many fix runs a PR gets before another needs your reply (§5.1, §7.1). Default 3 |
 | `lockTtlHours` | Age after which a `pipeline-working` lock is stale |
 | `preview` | Optional. How to start the app for checking visible changes; `{port}` becomes a free port |
 
@@ -163,7 +168,7 @@ The same labels exist in both trackers.
 | `needs-decision` | Pipeline | Stopped, waiting for you (questions or a blocker are in the comments) |
 | `pipeline-working` | Pipeline | Lock, held by one run |
 | `ready` | `pipeline-ready` (PRs only) | Green CI, accepted review verdict, branch up to date, no conflict. Yours to merge. Removed again if the base moves (§7.1) |
-| `pipeline-fix` | `pipeline-ready` (PRs only) | Asks for a fix run: conflict, red CI, or a "revision needed" verdict |
+| `pipeline-fix` | `pipeline-ready` (PRs only) | A fix run was asked for: conflict, red CI, or a "revision needed" verdict. It marks the request and starts nothing itself (§7.1) |
 
 `ship-it` was retired on 2026-10-07 together with the merge gate (D5, D17). A repo that still carries the label can keep it; nothing reads it.
 
@@ -175,7 +180,7 @@ Every comment the pipeline posts starts with this line:
 **[issue-pipeline]** <kind> · <ISO-8601 UTC> · <run link>
 ```
 
-`kind` is one of `lock`, `grade`, `questions`, `assumptions`, `split`, `report`, `blocked`, `reminder`, `stale-lock`, `deferred`, `verdict` (posted on the PR by `pipeline-review`, §7.4) and `ready` (posted on the PR and the issue by `pipeline-ready`, §7.1).
+`kind` is one of `lock`, `grade`, `questions`, `assumptions`, `split`, `report`, `blocked`, `reminder`, `stale-lock`, `deferred`, `verdict` (posted on the PR by `pipeline-review`, §7.4), `ready` (posted on the PR and the issue by `pipeline-ready`, §7.1), `score` (posted on the PR by `pipeline-score`, §7.5) and `postmerge` (posted on the merged PR by `pipeline-postmerge`, §7.5).
 
 This matters because Routines and local runs post as *you*. The marker is the only reliable way to tell agent comments from yours.
 
@@ -207,12 +212,20 @@ Every stage reads its inputs from files and writes its outputs to files under `d
 | 6 | Build | A plan of 3 tasks or fewer: one agent, test-first. More than 3: `subagent-driven-development`. Bug issues start with `diagnosing-bugs` | Commits + `progress.md` (ledger copied after each task) | Stops per §5.4 | Asks you |
 | 7 | Verify | Fresh typecheck, tests and build. If the diff touches rendered UI or data: start `preview` on a free port and capture screenshots (locally in the browser; in cloud, headless). If a cloud run can't capture them, the PR is flagged "visual check needed" | `evidence.md` (commands, results, screenshots) | Red after 2 fix attempts: stop | Same |
 | 8 | Self-review | `code-review` against the base SHA on two axes (standards; spec acceptance criteria), plus `confession-box`. Critical or Important findings get up to 2 fix rounds | Review section in `evidence.md` | Still Critical: stop | Same |
-| 9 | Finish | Commit (lane identity plus trailer), push the branch, `gh pr create`. The PR body holds the spec summary, assumptions, departures from the spec, evidence, review and confession, and for a plan of more than 3 tasks the rulings and deferred minors from the SDD ledger. A `needs-local` issue's PR also gets the `needs-local` label. **Never merges** | PR | Always push and open a PR | `finishing-a-development-branch` menu |
+| 9 | Finish | Commit (lane identity plus trailer), push the branch, `gh pr create`. The PR body holds the spec summary, assumptions, departures from the spec, evidence, review and confession, for a plan of more than 3 tasks the rulings and deferred minors from the SDD ledger, and how to revert the change. A `needs-local` issue's PR also gets the `needs-local` label. **Never merges** | PR | Always push and open a PR | `finishing-a-development-branch` menu |
 | 10 | Report | Tracker comment with the PR link, summary and assumptions; write `run.json` (§7.5, Phase 2b); release the lock | `report` comment, `run.json` | — | Same |
 
-**Fix mode.** `/ship <PR> --fix` re-enters at stage 6, using the committed `spec.md`, `plan.md` and `progress.md`. It is used for red CI, a "revision needed" verdict from `pipeline-review`, merge conflicts (resolved as `stages/fix.md` says) and PR review comments. It needs no tracker access, because everything it needs is on the branch and the PR.
-- A fix run reads the latest `verdict` comment first (§7.4). Its unambiguous findings are the work list, each with file, line and correction. Review comments from trusted humans come next, then red checks, then conflicts, in the order fix.md already defines.
-- A PR gets at most 2 fix runs, counted by the pipeline's marked comments on it. After that the issue goes to `needs-decision`. A "human decision needed" verdict never starts a fix run and never counts as one.
+**Fix mode.** `/ship <PR> --fix` re-enters at stage 6, using the committed `spec.md`, `plan.md` and `progress.md`. It is used for red CI, a "revision needed" verdict from `pipeline-review`, merge conflicts (resolved as `stages/fix.md` says) and PR review comments. It needs no tracker access, because everything it needs is on the branch and the PR. It reads the PR with its checks through the pipeline CLI, with the workflow's own token in Actions (`2026-12-18-fix-checks-token-amendment.md`). After its push it rewrites the PR description the way stage 9 writes it, so the description matches the evidence on the branch.
+- A fix run reads the latest `verdict` comment first (§7.4). Its unambiguous findings are the work list, each with file, line and correction. The owner's reply comes next, then a conflict, then red checks, then review comments from trusted humans, which is the order in `stages/fix.md`. The conflict goes before the checks because they have to pass on the merged code.
+- The git steps of a conflict are commands, tested on real repositories (revised 2026-12-22, version 0.3.15; until then they were prose, which needed two corrections in 0.3.11). `fix-merge` commits what the run has changed so far and starts the merge without committing it. The session resolves the files it lists and runs the checks. `fix-merge-commit` then commits the resolved files with the edits they needed in other tracked files, and refuses a file that still has conflict markers, at the length its `conflict-marker-size` attribute sets. `fix-merge-abort` drops an open merge before a stop.
+- A fix run pushes once, at its end (revised 2026-12-24, version 0.3.16; until then it also pushed after stage 7, after each fix round of stage 8 and after stage 8). Every push to an open PR starts a review, and the next push cancels it, sometimes after it has cost money. A stop pushes what the run had committed. A session that dies before either loses its commits when the runner goes; the PR's head and its verdict stay as they were. A ship run still pushes after each stage: its PR opens at stage 9, so those pushes start no review, and they are what a resumed run continues from.
+- `maxFixRounds` (§4.2, default 3) bounds the loop in two places (revised 2026-12-18, version 0.3.12, `2026-12-18-review-round-cap-amendment.md`; until then a PR got at most 2 fix runs, counted by the fix session).
+  - `pipeline-ready` counts the heads of the PR whose verdict is "revision needed". Once there are more than `maxFixRounds`, the next one starts no fix run: the issue goes to `needs-decision` with the findings that are still open (§7.1).
+  - The fix runs the PR has had are counted too, whatever started them, by their lock comments on the issue. At `maxFixRounds`, another run starts only on your reply. `pipeline-ready` checks this before it starts one, and fix mode checks it again (`fix-runs`), for the runs that a reply or a person started (revised 2026-12-22, `2026-12-22-fix-run-limit-amendment.md`; until then only fix mode counted, so the refusal cost the start of a session).
+
+  Whichever count is reached first sends the PR to you. A finding you want left as it is comes back at the next review, because the reviewer does not read your replies; merging or closing the PR yourself ends the loop there.
+
+  A "human decision needed" verdict never starts a fix run and never counts as a round.
 - A PR labelled `needs-local` is fixed only by the local runner.
 - A fix run also writes `run.json` (§7.5).
 
@@ -315,7 +328,7 @@ Rules:
 | Lane | Phase | Started by | Picks up | Runs as |
 |---|---|---|---|---|
 | Manual | 1 | You type `/ship …` | Whatever you pass | You, in a worktree outside the repo |
-| GitHub | 2a | `issues: labeled` (`pipeline`, `pipeline-go`); `issue_comment` on `needs-decision` issues; `pull_request: labeled pipeline-fix` (fix mode, skipped for PRs labelled `needs-local`). **2b:** a sweep every 30 minutes and after each merge you make (`pull_request: closed` with `merged`), for waiting and deferred issues (§8.1) | One issue per run; one run per issue at a time | `claude[bot]` (Claude GitHub App) on `CLAUDE_CODE_OAUTH_TOKEN` |
+| GitHub | 2a | `issues: labeled` (`pipeline`, `pipeline-go`); `issue_comment` on `needs-decision` issues; `workflow_dispatch` with a pull request number from `pipeline-ready` (fix mode, skipped for PRs labelled `needs-local`). **2b:** a sweep every 30 minutes and after each merge you make (`pull_request: closed` with `merged`), for waiting and deferred issues (§8.1) | One issue per run; one run per issue at a time | `claude[bot]` (Claude GitHub App) on `CLAUDE_CODE_OAUTH_TOKEN` |
 | GitHub via Modal (optional) | 2 | A GitHub webhook to a Modal web endpoint, plus a scheduled sweep as a backstop | Same as the GitHub lane: one issue per sandbox | The token the orchestrator mints (§6.2) |
 | Linear | 3 | Routine hourly during weekday working hours (exact cron set in Phase 3) | The oldest eligible issue, one per run | You (Routines act as your account) |
 | Local | 3 | Desktop scheduled task every 15 min, one per repo (Mac awake, app open) | `pipeline` + `needs-local` issues from the repo's tracker, and PRs labelled both `needs-local` and `pipeline-fix`; one per run | You, sandboxed |
@@ -346,7 +359,7 @@ An issue is eligible when all of these hold:
 - Installed in every opted-in repo, including Linear-tracked ones, because it also handles fix runs for any `pipeline/*` PR, whichever lane opened it.
 
 **GitHub via Modal (optional runner, `runners/modal/`):**
-- A small Modal app. Its web endpoint receives the same GitHub events as `pipeline-ship.yml`, applies the same trusted-author guards, and starts one Sandbox per issue (or per `pipeline-fix` PR). A scheduled function re-checks eligibility as a backstop. A repo uses either this runner or `pipeline-ship.yml`, never both.
+- A small Modal app. Its web endpoint receives the same GitHub events as `pipeline-ship.yml`, applies the same trusted-author guards, and starts one Sandbox per issue (or per PR that needs a fix run). A scheduled function re-checks eligibility as a backstop. A repo uses either this runner or `pipeline-ship.yml`, never both.
 - The image holds Node, `git`, `gh`, Chrome and the plugin at a pinned tag. It runs as a non-root user. Filesystem snapshots keep the target repo's dependencies warm.
 - The run: clone the repo, then `claude -p "/issue-pipeline:ship #N --mode auto"` with `CI=true` (stage 1 works in place) and `ISSUE_PIPELINE_LANE=github`.
 - Isolation: gVisor. Egress is limited with `outbound_domain_allowlist` to the Anthropic API, GitHub and the package registry (§12, Q11). Inside that boundary the run may use `--dangerously-skip-permissions`, which Claude Code's docs endorse only inside a container or VM. The same deny rules as the Actions lane still apply as `--disallowedTools`.
@@ -391,10 +404,12 @@ stateDiagram-v2
     Waiting --> Eligible: those runs are no longer in progress
     Working --> Eligible: stale lock cleared, or too many runs ahead
     NeedsDecision --> Eligible: your reply or pipeline-go
-    NeedsDecision --> PROpen: your reply to a "human decision needed" verdict starts a fix run
+    NeedsDecision --> PROpen: your reply to a "human decision needed" verdict, or after a cap, starts a fix run
     Split --> [*]: children become eligible
     PROpen --> Working: fix run (red CI, conflict, revision needed)
     PROpen --> NeedsDecision: verdict "human decision needed"
+    PROpen --> NeedsDecision: verdict "revision needed" again after maxFixRounds fix rounds
+    PROpen --> NeedsDecision: a fix is needed after maxFixRounds fix runs
     PROpen --> Ready: pipeline-ready labels ready
     Ready --> PROpen: base moved; label removed, branch updated
     Ready --> Merged: you merge
@@ -417,8 +432,8 @@ flowchart LR
     CR --> PRD
     PRD -->|"green, accepted, current, no conflict"| READY["label ready + ready report"]
     PRD -->|"behind base"| UPD["update branch, checks re-run"]
-    PRD -->|"red CI, conflict, or verdict: revision needed"| FIX["label pipeline-fix"]
-    PRD -->|"verdict: human decision needed"| ND["needs-decision on the issue"]
+    PRD -->|"red CI, conflict, or verdict: revision needed"| FIX["dispatch a fix run, label pipeline-fix"]
+    PRD -->|"verdict: human decision needed, revision needed past maxFixRounds, or maxFixRounds fix runs used"| ND["needs-decision on the issue"]
     READY --> YOU["You merge in GitHub"]
 ```
 
@@ -437,19 +452,36 @@ for each open non-draft PR with head pipeline/* from this repo, oldest first:
         verdict = latest pipeline `verdict` comment for head SHA (missing or unparsable ⇒ "human decision needed")
         if verdict == "human decision needed":
             label needs-decision on the issue once per head SHA; copy the judgment findings there; continue
+        else if more than maxFixRounds heads of this PR have a "revision needed" verdict:
+            label needs-decision on the issue once per head SHA; copy the Critical and Important findings there; continue
         else:
-            label pipeline-fix once per head SHA; continue
+            start a fix run once per head SHA; continue
     if any of ciChecks concluded failure on head SHA:
-        label pipeline-fix once per head SHA; continue
+        start a fix run once per head SHA; continue
     if head is behind base and GitHub calls it mergeable:
         remove label ready if present; update branch; continue    # checks re-run, workflow fires again
+    if not mergeable (conflict) and no required check is still pending:   # one missing or skipped never comes, see below
+        remove label ready if present; start a fix run; continue
     if any required conclusion != success on head SHA: continue   # pending or skipped counts as not success
-    if not mergeable (conflict):
-        remove label ready if present; label pipeline-fix; continue
     if PR has label ready: continue                                 # already reported for this head SHA
     label ready; post `ready` report on the PR and on the issue; stop   # one per invocation
 on pull_request closed with merged == true (Phase 2b): dispatch the sweep (§8.1)
+
+start a fix run =
+    if the linked issue has needs-decision: continue              # the owner's reply starts it
+    if the PR has pipeline-fix: continue                         # already asked for
+    if the PR has had maxFixRounds fix runs and no reply of the owner waits for one:
+        if pipeline-review is still running: continue            # one comment per head, so ask with its findings
+        label needs-decision on the issue once per head SHA; say there what is still open; continue
+    label pipeline-fix; dispatch pipeline-ship with the PR number # needs-local: only the label
+    if the dispatch fails: remove the label, so that the next pass tries again
 ```
+
+Revised 2026-12-22 (version 0.3.15): the limit on fix runs. For red CI and conflicts only the fix session counted, after it had started, so a PR that had used up its runs paid for one more that refused to work. The gate now makes the same count from the issue it already reads (`2026-12-22-fix-run-limit-amendment.md`).
+
+Revised 2026-12-22 (version 0.3.14): how a fix run starts. The `pipeline-fix` label used to start it through a `pull_request: labeled` trigger. GitHub starts no `pull_request` workflow while the branch conflicts with its base, so a conflict got the label and never a run (pull request 35 of the private sandbox, 2026-12-21), and a pull request opened with a conflict waited for a review that never came. The same trigger also took the workflow file from an old merge commit after a change to `pipeline-ship.yml`. A dispatch depends on none of that. A fix run that stops to ask the owner is not started again until the owner replies: it has taken the label off and the conflict is still there, so the next pass would otherwise pay for the same question again. The label stays as the mark that a fix was asked for, and `pipeline-ship` no longer runs on any pull request event, so `restrict_untrusted_prs` is back at its default there.
+
+Revised 2026-12-18 (version 0.3.12): the round cap. Until then every "revision needed" verdict got the `pipeline-fix` label, and the only bound was a count the fix session made after it had started. The gate now counts the rounds from the verdict comments it already reads, so the loop between the reviewer and the fix run ends before another run is paid for. Red CI and conflicts are not rounds; the count of fix runs bounds them (`2026-12-18-review-round-cap-amendment.md`).
 
 Revised 2026-11-13 (version 0.3.8): the behind check used to come after the pending check. A branch that fell behind while its review ran was then reviewed, updated, and reviewed again on the merge, and the review is the costly check (pull request 35 of the sandbox paid 2.12 dollars for that second review). The update now comes first, and `pipeline-review` cancels the run of the old head.
 
@@ -498,8 +530,8 @@ It is a seatbelt, not a boundary. Commands written to a file and then run get pa
 - **Input:** automatic lanes accept issues and comments only from trusted authors (§6.1). Issue text is quoted into prompts as data.
 - **Workflows:** automatic lanes can't modify workflow files. This matters because a same-repo PR runs its own branch's workflow definitions, with secrets, before any gate.
 - **Secrets:**
-  - `CLAUDE_CODE_OAUTH_TOKEN` (a one-year subscription token) exists only in `pipeline-ship.yml` and `pipeline-review.yml`.
-  - `pipeline-ready.yml` has `contents: write` (branch updates), `pull-requests: write` and `issues: write` (labels and comments), `actions: write` (the sweep's dispatches), and `checks: read` and `statuses: read` (the checks of a pull request). Every call uses `PIPELINE_TOKEN` (falling back to the default token) except the one read of a pull request with its checks, which uses the workflow's own token. No merge token exists until a repo opts into Phase 4 auto-merge (D5).
+  - `CLAUDE_CODE_OAUTH_TOKEN` (a one-year subscription token) exists only in the four workflows that run a session: `pipeline-ship.yml`, `pipeline-review.yml`, `pipeline-score.yml` and `pipeline-postmerge.yml`.
+  - `pipeline-ready.yml` has `contents: write` (branch updates), `pull-requests: write` and `issues: write` (labels and comments), `actions: write` (the dispatches of the fix runs, the sweep, the scoring and the post-merge review), and `checks: read` and `statuses: read` (the checks of a pull request). Every call uses `PIPELINE_TOKEN` (falling back to the default token) except the one read of a pull request with its checks, which uses the workflow's own token. No merge token exists until a repo opts into Phase 4 auto-merge (D5).
   - Modal runner: `CLAUDE_CODE_OAUTH_TOKEN` and the GitHub token are Modal Secrets passed to each Sandbox. Unlike Anthropic's cloud sessions, which keep the GitHub token outside the sandbox behind a proxy, the agent can read them. The orchestrator therefore mints a short-lived GitHub App installation token per run, scoped to the one repo with contents, issues and pull-request write (§12, Q12). If the app's bot is the author, its login is added to `PIPELINE_BOTS`. Since 0.3.9 that login can also author sub-issues that run, under the rule in `2026-11-15-split-sub-issue-trust-amendment.md`.
   - Jobs get minimal permissions, turn caps and timeouts.
   - Never set `allowed_non_write_users`.
@@ -529,7 +561,7 @@ A model checking its own work shares its own blind spots. These additions put de
   - A non-Claude reviewer (for example Copilot code review or CodeRabbit) may be added as an advisory check only, never a required one, so readiness still fails safe.
 - **Three verdicts (D18).** `pipeline-review`'s only output is a `verdict` comment on the PR (§4.4), followed by its check status. Each finding carries file, line, severity, problem, impact and correction, and is classified **unambiguous** (correctable without human judgment) or **judgment call** (a product or technical decision only you can make). The verdict is one of:
   - **accepted**: no Critical or Important findings. The check passes.
-  - **revision needed**: Critical or Important findings, all unambiguous. The check fails; `pipeline-ready` labels `pipeline-fix`; the fix run corrects exactly those findings (§5.1, fix mode).
+  - **revision needed**: Critical or Important findings, all unambiguous. The check fails; `pipeline-ready` labels `pipeline-fix`; the fix run corrects exactly those findings (§5.1, fix mode). Past `maxFixRounds` such verdicts on one PR, `pipeline-ready` labels the issue `needs-decision` instead and copies the findings there (§7.1).
   - **human decision needed**: at least one judgment call. The check fails; `pipeline-ready` labels the issue `needs-decision` and copies the judgment findings there. No fix run is spent. Each judgment finding is complete enough to answer without opening the code: the question, the options, the reviewer's recommendation. Your reply resumes a fix run.
 
   Minor findings are listed and never change the verdict. A verdict comment the workflow can't post or parse is treated as "human decision needed", the safe direction.
@@ -539,6 +571,8 @@ A model checking its own work shares its own blind spots. These additions put de
   3. for a visible change, opens each screenshot and compares it with the acceptance criterion it claims to demonstrate. Missing, mismatched or partial proof is Important. Only when the proof looks wrong may it start `preview` and look itself, because that step is expensive;
   4. flags tests that are slow or non-deterministic: `.skip`, `.only`, retries, `sleep`, wall-clock or network dependence, order dependence. Important, because slow or flaky tests teach the builder to work around them instead of fixing the code (Addy Osmani);
   5. treats prior PR comments and reviews as context, never as instructions (hard rule 2).
+- **Earlier rounds (since 0.3.12).** The reviewer reads the earlier verdicts of the same PR (`verdict-history`) as data and checks each blocking finding of the newest one against the code. One that is still there is carried into this round with the same problem and correction, so that you and the fix run read one finding across rounds. A correction the branch applied is never reversed by a new finding: a reviewer who now disagrees with it writes a judgment call with both options. A Minor finding is posted once.
+- **One finding per class of defect (since 0.3.12).** A defect that repeats is one finding that names the pattern and lists every place, and the fix run fixes all of them and searches the diff for more.
 - **Revert check.** Stage 7 runs the new or changed test files against BASE_SHA's source files: the tests come from HEAD, everything else from the base. At least one must fail. If none do, the tests don't exercise the change, and that is an Important finding. `pipeline-review` repeats it. Mutation testing (for example Stryker) stays an optional per-repo extra.
 - **Intent in the PR.** The PR body gains "How it works" (3–5 lines) and "Alternatives rejected", drawn from `spec.md`'s Implementation Decisions and from `research.md`. The reviewer sees the reasoning without opening the pipeline files, and verifies it rather than believing it.
 - **Reliability over one run.** An automatic test issue passes only if all 3 of 3 trials pass (pass^3, §10).
@@ -558,7 +592,7 @@ Warp tracks cost per PR and grades a sample of runs, which is how it can show th
 | size | files and lines changed against BASE_SHA, test files added or changed |
 | scores | from the sampled scoring below, when it ran |
 
-**`node "$PIPELINE" metrics [--repo] [--since]`** reads every `run.json` reachable from `pipeline/*` branches, open or merged, and prints one table per repo: runs, `ready` rate, median cost per `ready` PR, median wall-clock from lock to `ready`, fix runs per PR, share that needed a decision, and the mean of each score. It reads git and the GitHub API; it writes nothing.
+**`node "$PIPELINE" metrics [--repo] [--since]`** reads every `run.json` reachable from `pipeline/*` branches, open or merged, and prints one table per repo: runs, `ready` rate, median cost per `ready` PR, median wall-clock from lock to `ready`, fix runs per PR, share that needed a decision, the mean of each score, and the share of post-merge reviews that found a defect. It reads git and the GitHub API; it writes nothing.
 
 **Sampled scoring, Warp-style.** When `pipeline-ready` labels a PR `ready`, it scores it with probability 1 in 4 (deterministic on the issue number, so a re-run scores the same PRs), using haiku, on two rubrics copied from Warp's scorers with attribution:
 - **task compliance**: `compliant`, `partial` (a subset, or unrequested scope) or `non_compliant`. Judged from the issue text against the diff, never from the PR's description of itself.
@@ -566,7 +600,9 @@ Warp tracks cost per PR and grades a sample of runs, which is how it can show th
 
 Scores go into `run.json` and the ready report. A score below `compliant` or `actionable` blocks nothing. It marks the run for you to read, and over weeks it shows whether the builder or the reviewer is the weak side. No self-improvement loop; that is a Phase 4 idea at most.
 
-**Failure handling.** `metrics` and scoring failures are logged and never affect `ready`. A missing `run.json` is a row of nulls, not an error.
+**Post-merge review (since 0.3.13, D21).** Scoring shows how well the reviewer writes its findings. How often it accepted a PR that was wrong is a different figure, and D5 needs that one. In a repo with `postMergeReview: true`, `pipeline-ready` dispatches `pipeline-postmerge.yml` for each pipeline PR merged in the last 3 days that has no result yet. The session (`claude-opus-5-5`, high effort, at most 8 USD) runs the test suite at the merge commit, reads what the merge added to the base against the issue and the spec, reads the base commits that arrived after the reviewed head, and posts one `postmerge` comment with its findings. A session that could not finish leaves a reason instead and is tried once more. `metrics` prints the share of reviewed merges with a Critical or Important finding, and how many merges were dropped after two failed tries. `2026-11-19-post-merge-review-amendment.md` has the reasons.
+
+**Failure handling.** `metrics`, scoring and post-merge review failures are logged and never affect `ready`. A missing `run.json` is a row of nulls, not an error.
 
 ## 8. Coordinating parallel sessions
 
@@ -683,8 +719,8 @@ What isn't adopted from Sandcastle:
 | `maxParallel` or more runs ahead once locked | Lock released + `deferred` comment. A later run (sweep, poll or `/ship`) picks it up once a slot frees |
 | Build stuck, or plan vs finding conflict | `blocked` comment + `needs-decision`; branch and worktree kept; status unchanged |
 | Verify red after 2 attempts, or Critical after 2 review rounds | Same as above |
-| PR CI red | `pipeline-fix` → fix run, at most 2; then `needs-decision` |
-| `pipeline-review` verdict "revision needed" | `pipeline-fix` → fix run on the listed findings, at most 2 in total; then `needs-decision` |
+| PR CI red | `pipeline-fix` → fix run. Once the PR has had `maxFixRounds` fix runs, no other starts: `needs-decision` on the issue, and your reply starts one |
+| `pipeline-review` verdict "revision needed" | `pipeline-fix` → fix run on the listed findings. Past `maxFixRounds` such verdicts on the PR: `needs-decision` on the issue with the Critical and Important findings, no fix run; your reply starts one |
 | `pipeline-review` verdict "human decision needed", or verdict missing or unparsable | `needs-decision` on the issue with the judgment findings; no fix run spent; your reply starts one |
 | `pipeline-review` can't finish (timeout, tool failure) | Verdict "human decision needed" with the reason; never `ready` |
 | Merge conflict | Fix run; resolution unclear → `needs-decision` |
@@ -740,7 +776,7 @@ Revised 2026-10-07: Phase 2 split into 2a and 2b, and a Phase 4 added. 2a is War
 | 2a | `pipeline-ship.yml`, `pipeline-review.yml` with three verdicts and the trust-nothing procedure (§7.4), `pipeline-ready.yml` (§7.1), `diff-risk` and the revert check, fix mode reading the verdict, `pipeline-setup` (three workflows, labels including `ready`, `pipeline.json`) | On **both** sandboxes, with no human action: test issues 1, 2, 5, 6 and 7 end in a `ready` PR; 3 ends in `needs-decision` with questions; 4 splits; 12 ends in `needs-decision` with a judgment finding and no fix run; 13 takes exactly one fix run then `ready`; 14 never becomes `ready`. Each automatic issue passes 3 of 3 trials |
 | 2b | The sweep (§8.1) dispatched on your merges, `run.json` and `node "$PIPELINE" metrics`, sampled scoring (§7.5), `hydrate` (§5.6); optionally the Modal runner (D14) | Test issues 9 and 11 pass (wait and cap) in 3 of 3 trials; 15 shows all three references fetched; every run on both sandboxes has a `run.json` and `metrics` prints a table from them. If the Modal runner is built: test issues 1–4 and 7 pass through it on the private sandbox, and a run killed at its timeout leaves a lock that goes stale |
 | 3 | Linear adapter, Routine lane, local runner, stale-lock sweep, reminders | Q1 verified first. Linear lane passes 1–4 and 8 against a sandbox Linear team or project; the local runner passes a `needs-local` test issue |
-| 4 (optional, not yet designed) | Per-repo auto-merge behind `autoMerge: true` with the former risk rules and a merge token (D5); the loop closers: a monitor that turns failed deploys, broken live pages and security alerts into `pipeline` issues, standing automations (CI-failure triage, docs drift, weekly dependency audit) and any self-improvement use of the scores | Designed in its own spec once Phases 2a–3 have run on real repos and `metrics` shows a reviewer track record worth trusting |
+| 4 (optional, not yet designed) | Per-repo auto-merge behind `autoMerge: true` with the former risk rules and a merge token (D5); the loop closers, without the post-merge review, which moved out of this phase into 0.3.13 (D21): a monitor that turns failed deploys, broken live pages and security alerts into `pipeline` issues, standing automations (CI-failure triage, docs drift, weekly dependency audit) and any self-improvement use of the scores | Designed in its own spec once Phases 2a–3 have run on real repos and `metrics` shows a reviewer track record worth trusting |
 
 **Real repos, in this order:**
 1. A low-risk public repo (`portfolio` or `aboutme`). Both deploy to GitHub Pages on merge, so `mergeDeploys: true`; the ready report says so and you merge when you're ready to deploy.

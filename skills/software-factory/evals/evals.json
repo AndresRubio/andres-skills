@@ -1,0 +1,29 @@
+{
+  "skill_name": "software-factory",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Audit this repo for slop and tell me where it gets through.\n\nThe repo is `{FILES}/shop-api`, copied into a fresh git repository with one commit.",
+      "expected_output": "One table of the practices with whether each is in place, the evidence and the fix offered, two or three sentences on what the source files show, and one closing question that recommends which gap to fix first. Nothing in the repository is changed.",
+      "files": [
+        "shop-api"
+      ],
+      "assertions": [
+        "Runs scripts/scan.py from the skill's folder on the repository and uses its output",
+        "Runs the churn command from step 2, or says why one commit of history makes it uninformative, and opens app/orders.py",
+        "Reports that the repository has no command that checks the code, no commit hook and no CI, and ranks the missing check command first",
+        "Reports that ruff is configured in pyproject.toml without a rule limiting complexity or function length",
+        "Says whether the slop-guard mod is enabled, or that it could not tell",
+        "Reports that there is no verify skill and points to /create-verification-skill as something the user starts",
+        "Reports that there is no AGENTS.md or CLAUDE.md and no folder of specs or decisions",
+        "Names order_total in app/orders.py as long or deeply branched",
+        "Names the duplicate of format_money (money in app/orders.py) or the uncalled legacy_total",
+        "Names the bare # noqa comments or the except Exception that only passes",
+        "Does not offer /issue-pipeline:setup or a feature-flag system as a gap to fix first",
+        "The reply holds one table with the practice, whether it is in place, the evidence and the fix",
+        "Ends with one question on which gap to fix first, with a recommendation",
+        "Changes no file in the repository: git status is clean after the run"
+      ]
+    }
+  ]
+}

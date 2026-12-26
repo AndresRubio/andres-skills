@@ -7,8 +7,9 @@ import { loadConfig } from './config.mjs';
 import { formatMarker, parseMarker, defaultRun } from './marker.mjs';
 import { lockStatus, PIPELINE_BOTS } from './lock.mjs';
 import { checkEligibility, LANES } from './eligibility.mjs';
-import { ghJson, ghText, isRepoSlug, fetchSplitParent, fetchIssue, fetchPr, currentRepo, fetchActiveRuns, fetchPrComments, postPrComment, postIssueComment } from './github.mjs';
-import { computeVerdict, formatVerdictBody, latestVerdict } from './verdict.mjs';
+import { ghJson, ghText, isRepoSlug, fetchSplitParent, fetchIssue, fetchPr, fetchFixPr, currentRepo, fetchActiveRuns, fetchPrComments, fetchMergedPr, postPrComment, postIssueComment } from './github.mjs';
+import { computeVerdict, formatVerdictBody, latestVerdict, verdictHistory, revisionRounds, SHA_RE } from './verdict.mjs';
+import { fixRunBudget } from './fix-runs.mjs';
 import { waitingFor, KEY_RE } from './runs.mjs';
 import { splitInto } from './split.mjs';
 import { gradeVerdict } from './grade.mjs';
@@ -17,7 +18,9 @@ import { takeScreenshot } from './chrome.mjs';
 import { startPreview, stopPreview } from './preview.mjs';
 import { createWorktree, isolateInPlace, removeWorktreeIfEmpty } from './worktree.mjs';
 import { diffRisk } from './diff-risk.mjs';
+import { startMerge, commitMerge, abortMerge } from './fix-merge.mjs';
 import { revertCheck, changedTestFiles } from './revert-check.mjs';
+import { landedRange } from './landed.mjs';
 import { STAGE_POLICY, stageMark, readStages, stageTimings, loadUsage, buildRun, appendRun, refuseSymlink, readRunFile, sameRun, summaryLine } from './run-record.mjs';
 import { runReady, realDeps } from './ready-run.mjs';
 import { runSweep, realSweepDeps } from './sweep-run.mjs';
@@ -25,6 +28,8 @@ import { laneTarget } from './lane.mjs';
 import { sessionStarted, sessionTrace, notStartedBody, notStartedEdits, attemptComments, lockLeft, endingEdits, stoppedBody, STOP_REASONS, recordStop, stopReason, stoppedBeforeLockBody } from './ship-status.mjs';
 import { defaultVars, installFiles } from './setup.mjs';
 import { formatScoreBody } from './score.mjs';
+import { formatPostmergeBody, notReviewable } from './postmerge.mjs';
+import { runPostmergeDispatch, realPostmergeDeps, postmergeStatus, leftNoComment, MISSING_REASON } from './postmerge-run.mjs';
 import { hydrate } from './hydrate-run.mjs';
 import { aggregate, formatTable } from './metrics.mjs';
 import { collectRows } from './metrics-run.mjs';
@@ -119,13 +124,17 @@ function issueNumber(value) {
   return Number(value);
 }
 
-const SHA_RE = /^[0-9a-f]{40}$/;
-function headSha(value) {
-  if (!SHA_RE.test(value ?? '')) throw new UsageError('--head must be a 40-character SHA');
+function sha(value, option) {
+  if (!SHA_RE.test(value ?? '')) throw new UsageError(`${option} must be a 40-character SHA`);
   return value;
 }
+const headSha = (value) => sha(value, '--head');
 function prNumber(value) {
   if (!/^\d+$/.test(value ?? '') || Number(value) < 1) throw new UsageError('--pr must be a positive integer');
+  return Number(value);
+}
+function maxRuns(value) {
+  if (!/^\d+$/.test(value) || Number(value) < 1) throw new UsageError('--max must be a positive integer');
   return Number(value);
 }
 
@@ -157,6 +166,15 @@ function realTarget(target) {
   }
 }
 
+// The post-merge comment for one merged pull request. The merge commit, the head and the verdict at the
+// merge come from GitHub, never from the session.
+function postmergeBody(pr, comments, content) {
+  return formatPostmergeBody({
+    marker: formatMarker('postmerge'), mergeCommit: pr.mergeCommit.oid, head: pr.headRefOid,
+    verdict: latestVerdict(comments, pr.headRefOid)?.verdict ?? null, ...content,
+  });
+}
+
 function nowOption(value) {
   if (value === undefined) return new Date();
   const d = new Date(value);
@@ -181,6 +199,13 @@ export const COMMANDS = {
     const v = parse(argv, { repo: { type: 'string' }, pr: { type: 'string' }, head: { type: 'string' } });
     required(v, 'repo', 'pr', 'head');
     return latestVerdict(fetchPrComments(v.repo, prNumber(v.pr)), headSha(v.head)) ?? { verdict: null };
+  },
+  // Every head's newest verdict, oldest first, for the reviewer to read as data (review skill, Setup).
+  'verdict-history': (argv) => {
+    const v = parse(argv, { repo: { type: 'string' }, pr: { type: 'string' } });
+    required(v, 'repo', 'pr');
+    const comments = fetchPrComments(v.repo, prNumber(v.pr));
+    return { revisionRounds: revisionRounds(comments), verdicts: verdictHistory(comments) };
   },
   'verdict-status': (argv) => {
     const v = parse(argv, { repo: { type: 'string' }, pr: { type: 'string' }, head: { type: 'string' }, 'post-missing': { type: 'boolean' } });
@@ -320,11 +345,40 @@ export const COMMANDS = {
     required(v, 'issue-file', 'ttl-hours');
     return lockStatus(readJson(v['issue-file']), { ttlHours: Number(v['ttl-hours']), now: v.now ? new Date(v.now) : new Date() });
   },
+  'fix-runs': (argv) => {
+    const v = parse(argv, { 'issue-file': { type: 'string' }, max: { type: 'string' } });
+    required(v, 'issue-file', 'max');
+    return fixRunBudget(readJson(v['issue-file']), { max: maxRuns(v.max) });
+  },
+  // Fix mode's merge of the base branch, in two steps with the session's own work between them: it
+  // resolves the files `fix-merge` lists and runs the checks, then `fix-merge-commit` ends the merge.
+  // `fix-merge-abort` ends it without a commit, before a stop.
+  'fix-merge': (argv) => {
+    const v = parse(argv, { base: { type: 'string' }, 'message-file': { type: 'string' }, cwd: { type: 'string' } });
+    required(v, 'base', 'message-file');
+    return startMerge(v.cwd ?? process.cwd(), { base: v.base, messageFile: path.resolve(v['message-file']) });
+  },
+  'fix-merge-commit': (argv) => {
+    const v = parse(argv, { 'message-file': { type: 'string' }, cwd: { type: 'string' } });
+    required(v, 'message-file');
+    return commitMerge(v.cwd ?? process.cwd(), { messageFile: path.resolve(v['message-file']) });
+  },
+  'fix-merge-abort': (argv) => abortMerge(parse(argv, { cwd: { type: 'string' } }).cwd ?? process.cwd()),
   issue: (argv) => {
     const v = parse(argv, { repo: { type: 'string' } }, 1);
     const number = Number(v._[0]);
     if (!Number.isInteger(number) || number < 1) throw new UsageError('issue number must be a positive integer');
     return fetchIssue(v.repo ?? currentRepo(), number);
+  },
+  // Fix mode's read of its pull request. In Actions the session's own token cannot read checks on a
+  // private repository, so the workflow passes its token in ISSUE_PIPELINE_CHECKS_TOKEN for this call.
+  pr: (argv) => {
+    const v = parse(argv, { repo: { type: 'string' } }, 1);
+    required(v, 'repo');
+    if (!isRepoSlug(v.repo)) throw new UsageError(`--repo must be owner/name, got ${JSON.stringify(v.repo)}`);
+    if (!/^\d+$/.test(v._[0]) || Number(v._[0]) < 1) throw new UsageError('pull request number must be a positive integer');
+    const token = process.env.ISSUE_PIPELINE_CHECKS_TOKEN || undefined;
+    return fetchFixPr(v.repo, Number(v._[0]), (args) => ghJson(args, { token }));
   },
   'active-runs': async (argv) => {
     const v = parse(argv, {
@@ -449,6 +503,12 @@ export const COMMANDS = {
     if (timeoutMs !== undefined && !(Number.isInteger(timeoutMs) && timeoutMs > 0)) throw new UsageError('--timeout-ms must be a positive integer');
     return revertCheck(v.cwd ?? process.cwd(), v.base, { command: v.command, timeoutMs });
   },
+  // What a merged pull request added to its base, for the postmerge skill to read.
+  'landed-range': (argv) => {
+    const v = parse(argv, { 'merge-commit': { type: 'string' }, head: { type: 'string' }, 'recorded-base': { type: 'string' }, cwd: { type: 'string' } });
+    required(v, 'merge-commit', 'head', 'recorded-base');
+    return landedRange(v.cwd ?? process.cwd(), { mergeCommit: sha(v['merge-commit'], '--merge-commit'), head: headSha(v.head), recordedBase: sha(v['recorded-base'], '--recorded-base') });
+  },
   ready: async (argv) => {
     const v = parse(argv, { repo: { type: 'string' }, 'repo-root': { type: 'string' }, 'dry-run': { type: 'boolean' }, now: { type: 'string' } });
     required(v, 'repo', 'repo-root');
@@ -465,6 +525,42 @@ export const COMMANDS = {
     const marker = formatMarker('score', { run: v.run ?? defaultRun(), now: v.now ? new Date(v.now) : new Date() });
     return { body: formatScoreBody({ marker, head, score: readJson(v['score-file']), model: v.model ?? null }) };
   },
+  // The post-merge review comment. pipeline-postmerge's session posts what this prints.
+  postmerge: (argv) => {
+    const v = parse(argv, { repo: { type: 'string' }, pr: { type: 'string' }, 'findings-file': { type: 'string' }, reason: { type: 'string' }, model: { type: 'string' } });
+    required(v, 'repo', 'pr');
+    if ((v['findings-file'] !== undefined) === (v.reason !== undefined)) throw new UsageError('exactly one of --findings-file or --reason is required');
+    const number = prNumber(v.pr);
+    const content = v.reason === undefined ? { findings: readJson(v['findings-file']) } : { reason: v.reason };
+    const pr = fetchMergedPr(v.repo, number);
+    const why = notReviewable(pr);
+    if (why) throw new Error(`pull request ${number} gets no post-merge review: ${why}`);
+    return { body: postmergeBody(pr, fetchPrComments(v.repo, number), { ...content, model: v.model ?? null }) };
+  },
+  // Whether pipeline-postmerge has anything to review. With --post-missing, run after the session: when
+  // the attempt that began at --since left no comment, one with a reason goes on the pull request, so
+  // that the merge counts as tried, and the exit code is 1.
+  'postmerge-status': (argv) => {
+    const v = parse(argv, { repo: { type: 'string' }, pr: { type: 'string' }, 'post-missing': { type: 'boolean' }, since: { type: 'string' } });
+    required(v, 'repo', 'pr');
+    if (Boolean(v['post-missing']) !== (v.since !== undefined)) throw new UsageError('--post-missing and --since go together');
+    if (v.since !== undefined && !isIsoDate(v.since)) throw new UsageError('--since must be an ISO date-time');
+    const number = prNumber(v.pr);
+    const pr = fetchMergedPr(v.repo, number);
+    const comments = fetchPrComments(v.repo, number);
+    if (!v['post-missing']) return postmergeStatus({ pr, comments });
+    if (!leftNoComment({ pr, comments, since: v.since })) return { posted: false };
+    postPrComment(v.repo, number, postmergeBody(pr, comments, { reason: MISSING_REASON }));
+    throw new ExitError({ posted: true });
+  },
+  // Dispatches pipeline-postmerge for each merge that still needs its review. A dispatch that fails is
+  // reported in the result and never fails the step (post-merge review amendment).
+  'postmerge-dispatch': (argv) => {
+    const v = parse(argv, { repo: { type: 'string' }, 'repo-root': { type: 'string' }, 'dry-run': { type: 'boolean' }, now: { type: 'string' } });
+    required(v, 'repo', 'repo-root');
+    // Reads .claude/pipeline.json from the default branch (origin/HEAD), as ready does.
+    return runPostmergeDispatch({ config: loadConfig(v['repo-root']), now: nowOption(v.now), dryRun: Boolean(v['dry-run']) }, realPostmergeDeps(v.repo));
+  },
   sweep: (argv) => {
     const v = parse(argv, { repo: { type: 'string' }, 'repo-root': { type: 'string' }, 'dry-run': { type: 'boolean' }, now: { type: 'string' } });
     required(v, 'repo', 'repo-root');
@@ -478,7 +574,8 @@ export const COMMANDS = {
     const v = parse(argv, { 'event-file': { type: 'string' }, 'event-name': { type: 'string' }, repo: { type: 'string' } });
     required(v, 'event-file', 'event-name', 'repo');
     const payload = readJson(v['event-file']);
-    const openPrs = v['event-name'] === 'issue_comment'
+    const namesPr = v['event-name'] === 'workflow_dispatch' && Boolean(payload.inputs?.pr);
+    const openPrs = v['event-name'] === 'issue_comment' || namesPr
       ? ghJson(['pr', 'list', '--repo', v.repo, '--state', 'open', '--limit', '500', '--json', 'number,headRefName,isCrossRepository,labels'])
       : [];
     return laneTarget({ name: v['event-name'], payload }, { openPrs, parent: splitParentOf(v.repo, v['event-name'], payload) });
