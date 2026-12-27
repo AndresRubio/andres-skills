@@ -132,163 +132,175 @@ const REDIRECT_OP = /^(?:&>>|&>|<<<|<<-|<<|>>|>&|>\||<>|<&|>|<)/;
 // on).
 function tokenize(cmd) {
   try {
-    return tokenizeUnchecked(cmd);
+    return new Tokenizer(cmd).run();
   } catch (err) {
     if (err instanceof Unparseable) return null;
     throw err;
   }
 }
 
-function tokenizeUnchecked(cmd) {
-  const n = cmd.length;
-  const segments = [];
-  const seps = [];
-  let seg = { words: [], redirs: [], subst: false, start: -1, end: -1 };
-  let word = null;
-  let pending = null; // a redirection operator still waiting for its target word
-  let i = 0;
+const emptySegment = () => ({ words: [], redirs: [], subst: false, start: -1, end: -1 });
 
-  const touch = (from, to) => {
-    if (seg.start < 0) seg.start = from;
-    seg.end = to;
-  };
-  const ensureWord = () => {
-    word ??= { text: '', raw: '', expands: false, subst: false, start: i, end: i };
-    return word;
-  };
-  const endWord = () => {
-    if (!word) return;
-    word.raw = cmd.slice(word.start, word.end);
-    if (pending) {
-      seg.redirs.push({ op: pending.op, target: word });
-      touch(pending.start, word.end);
-      pending = null;
-    } else {
-      seg.words.push(word);
-      touch(word.start, word.end);
-    }
-    if (word.subst) seg.subst = true;
-    word = null;
-  };
-  const endSegment = () => {
-    endWord();
-    if (pending) throw new Unparseable('redirection without a target');
-    if (seg.words.length || seg.redirs.length) segments.push(seg);
-    seg = { words: [], redirs: [], subst: false, start: -1, end: -1 };
-  };
-  const take = (text, to, flags = {}) => {
-    const w = ensureWord();
+// One pass over one command. Each take* and read* method starts at this.i and leaves it after
+// what it consumed.
+class Tokenizer {
+  constructor(cmd) {
+    this.cmd = cmd;
+    this.i = 0;
+    this.segments = [];
+    this.seps = [];
+    this.seg = emptySegment();
+    this.word = null;
+    this.pending = null; // a redirection operator still waiting for its target word
+  }
+
+  run() {
+    while (this.i < this.cmd.length) this.readNext();
+    this.endSegment();
+    return { segments: this.segments, seps: this.seps };
+  }
+
+  readNext() {
+    const { cmd, i } = this;
+    const c = cmd[i];
+    if (c === ' ' || c === '\t' || c === '\r') {
+      this.endWord();
+      this.i += 1;
+    } else if (c === '\\') this.takeEscaped();
+    else if (c === "'") {
+      const end = skipSingle(cmd, i);
+      this.take(cmd.slice(i + 1, end - 1), end);
+    } else if (c === '"') this.takeDouble();
+    else if (c === '`') this.takeBackticks();
+    else if (c === '$') this.takeDollar();
+    else if (c === '#' && !this.word) this.skipComment();
+    else if (c === '<' || c === '>' || (c === '&' && cmd[i + 1] === '>')) this.readRedirect();
+    else if ('\n;&|()'.includes(c)) this.readSeparator();
+    else this.take(c, i + 1);
+  }
+
+  touch(from, to) {
+    if (this.seg.start < 0) this.seg.start = from;
+    this.seg.end = to;
+  }
+
+  ensureWord() {
+    this.word ??= { text: '', raw: '', expands: false, subst: false, start: this.i, end: this.i };
+    return this.word;
+  }
+
+  // Adds `text` to the current word and moves on to `to`.
+  take(text, to, flags = {}) {
+    const w = this.ensureWord();
     w.text += text;
     w.end = to;
     if (flags.expands) w.expands = true;
     if (flags.subst) w.subst = w.expands = true;
-  };
-  // `$` at cmd[at]: a $(...) or ${...} is taken whole; a plain $NAME is taken one character
-  // at a time (the name's characters come through as literals). Returns the next index.
-  const takeDollar = (at) => {
-    const next = cmd[at + 1];
-    if (next === '(') {
-      const end = skipParens(cmd, at + 1);
-      take(cmd.slice(at, end), end, { subst: true });
-      return end;
-    }
-    if (next === '{') {
-      const close = cmd.indexOf('}', at + 2);
-      if (close < 0) throw new Unparseable('unbalanced brace');
-      const slice = cmd.slice(at, close + 1);
-      take(slice, close + 1, { expands: true, subst: /\$\(|`/.test(slice) });
-      return close + 1;
-    }
-    take('$', at + 1, { expands: true });
-    return at + 1;
-  };
-  const takeBackticks = (at) => {
-    const end = skipBackticks(cmd, at);
-    take(cmd.slice(at, end), end, { subst: true });
-    return end;
-  };
-  const takeDouble = (at) => {
-    const w = ensureWord();
-    let k = at + 1;
-    for (;;) {
-      if (k >= n) throw new Unparseable('unbalanced double quote');
-      const c = cmd[k];
-      if (c === '"') {
-        w.end = k + 1; // an empty "" adds no text, but still ends the word here
-        return k + 1;
-      }
-      if (c === '\\') {
-        const next = cmd[k + 1];
-        if (next === undefined) throw new Unparseable('trailing backslash');
-        if (next !== '\n') take('$`"\\'.includes(next) ? next : c + next, k + 2);
-        k += 2;
-      } else if (c === '$') k = takeDollar(k);
-      else if (c === '`') k = takeBackticks(k);
-      else {
-        take(c, k + 1);
-        k += 1;
-      }
-    }
-  };
-
-  while (i < n) {
-    const c = cmd[i];
-    if (c === ' ' || c === '\t' || c === '\r') {
-      endWord();
-      i += 1;
-    } else if (c === '\n') {
-      endSegment();
-      seps.push('\n');
-      i += 1;
-    } else if (c === '\\') {
-      if (i + 1 >= n) throw new Unparseable('trailing backslash');
-      if (cmd[i + 1] !== '\n') {
-        ensureWord();
-        take(cmd[i + 1], i + 2);
-      }
-      i += 2;
-    } else if (c === "'") {
-      const end = skipSingle(cmd, i);
-      ensureWord();
-      take(cmd.slice(i + 1, end - 1), end);
-      i = end;
-    } else if (c === '"') {
-      i = takeDouble(i);
-    } else if (c === '`') {
-      ensureWord();
-      i = takeBackticks(i);
-    } else if (c === '$') {
-      ensureWord();
-      i = takeDollar(i);
-    } else if (c === '#' && !word) {
-      while (i < n && cmd[i] !== '\n') i += 1;
-    } else if (c === '<' || c === '>' || (c === '&' && cmd[i + 1] === '>')) {
-      const op = REDIRECT_OP.exec(cmd.slice(i, i + 3))[0];
-      if (op.startsWith('<<')) throw new Unparseable('heredoc');
-      if (cmd[i + op.length] === '(') throw new Unparseable('process substitution');
-      let start = i;
-      if (word && !word.expands && /^\d+$/.test(word.text) && cmd.slice(word.start, word.end) === word.text) {
-        start = word.start; // `2>&1`: the digits are the file descriptor, not an argument
-        word = null;
-      } else {
-        endWord();
-      }
-      if (pending) throw new Unparseable('redirection without a target');
-      pending = { op, start };
-      i += op.length;
-    } else if (';&|()'.includes(c)) {
-      endSegment();
-      const width = (c === '&' || c === '|') && cmd[i + 1] === c ? 2 : 1;
-      seps.push(cmd.slice(i, i + width));
-      i += width;
-    } else {
-      ensureWord();
-      take(c, i + 1);
-      i += 1;
-    }
+    this.i = to;
   }
-  endSegment();
-  return { segments, seps };
+
+  endWord() {
+    const { word, pending, seg } = this;
+    if (!word) return;
+    word.raw = this.cmd.slice(word.start, word.end);
+    if (pending) {
+      seg.redirs.push({ op: pending.op, target: word });
+      this.touch(pending.start, word.end);
+      this.pending = null;
+    } else {
+      seg.words.push(word);
+      this.touch(word.start, word.end);
+    }
+    if (word.subst) seg.subst = true;
+    this.word = null;
+  }
+
+  endSegment() {
+    this.endWord();
+    if (this.pending) throw new Unparseable('redirection without a target');
+    if (this.seg.words.length || this.seg.redirs.length) this.segments.push(this.seg);
+    this.seg = emptySegment();
+  }
+
+  takeEscaped() {
+    const next = this.cmd[this.i + 1];
+    if (next === undefined) throw new Unparseable('trailing backslash');
+    if (next === '\n') this.i += 2; // a continued line
+    else this.take(next, this.i + 2);
+  }
+
+  // A $(...) or ${...} is taken whole; a plain $NAME is taken one character at a time (the
+  // name's characters come through as literals).
+  takeDollar() {
+    const { cmd, i } = this;
+    if (cmd[i + 1] === '(') {
+      const end = skipParens(cmd, i + 1);
+      this.take(cmd.slice(i, end), end, { subst: true });
+    } else if (cmd[i + 1] === '{') {
+      const close = cmd.indexOf('}', i + 2);
+      if (close < 0) throw new Unparseable('unbalanced brace');
+      const slice = cmd.slice(i, close + 1);
+      this.take(slice, close + 1, { expands: true, subst: /\$\(|`/.test(slice) });
+    } else this.take('$', i + 1, { expands: true });
+  }
+
+  takeBackticks() {
+    const end = skipBackticks(this.cmd, this.i);
+    this.take(this.cmd.slice(this.i, end), end, { subst: true });
+  }
+
+  takeDouble() {
+    const { cmd } = this;
+    const w = this.ensureWord();
+    this.i += 1;
+    while (cmd[this.i] !== '"') {
+      const c = cmd[this.i];
+      if (c === undefined) throw new Unparseable('unbalanced double quote');
+      if (c === '\\') this.takeEscapedInDouble();
+      else if (c === '$') this.takeDollar();
+      else if (c === '`') this.takeBackticks();
+      else this.take(c, this.i + 1);
+    }
+    this.i += 1;
+    w.end = this.i; // an empty "" adds no text, but still ends the word here
+  }
+
+  takeEscapedInDouble() {
+    const next = this.cmd[this.i + 1];
+    if (next === undefined) throw new Unparseable('trailing backslash');
+    if (next === '\n') this.i += 2;
+    else this.take('$`"\\'.includes(next) ? next : `\\${next}`, this.i + 2);
+  }
+
+  skipComment() {
+    const newline = this.cmd.indexOf('\n', this.i);
+    this.i = newline < 0 ? this.cmd.length : newline;
+  }
+
+  readRedirect() {
+    const { cmd, i, word } = this;
+    const op = REDIRECT_OP.exec(cmd.slice(i, i + 3))[0];
+    if (op.startsWith('<<')) throw new Unparseable('heredoc');
+    if (cmd[i + op.length] === '(') throw new Unparseable('process substitution');
+    let start = i;
+    if (word && !word.expands && /^\d+$/.test(word.text) && cmd.slice(word.start, word.end) === word.text) {
+      start = word.start; // `2>&1`: the digits are the file descriptor, not an argument
+      this.word = null;
+    } else {
+      this.endWord();
+    }
+    if (this.pending) throw new Unparseable('redirection without a target');
+    this.pending = { op, start };
+    this.i += op.length;
+  }
+
+  readSeparator() {
+    const { cmd, i } = this;
+    this.endSegment();
+    const width = (cmd[i] === '&' || cmd[i] === '|') && cmd[i + 1] === cmd[i] ? 2 : 1;
+    this.seps.push(cmd.slice(i, i + width));
+    this.i += width;
+  }
 }
 
 // --- reading the segments ---
