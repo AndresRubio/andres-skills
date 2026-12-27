@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,15 +9,29 @@ export function autocleanHome() {
   return process.env.AUTOCLEAN_HOME ?? path.join(os.homedir(), '.autoclean');
 }
 
-function stateFile(repoName) {
-  if (!repoName || repoName !== path.basename(repoName) || repoName === '.' || repoName === '..') {
-    throw new Error(`Invalid repo name for the state file: ${JSON.stringify(repoName)}`);
+// The repo's path with links followed and each folder spelled as it is on disk, so one repo has
+// one path however it was typed. A path that can't be followed stays as it was given: the run
+// needs a name for its log, and git then says what is wrong with the folder.
+function truePath(repoDir) {
+  const dir = path.resolve(repoDir);
+  try {
+    return fs.realpathSync.native(dir);
+  } catch {
+    return dir;
   }
-  return path.join(autocleanHome(), 'state', `${repoName}.json`);
 }
 
-export function loadState(repoName) {
-  const file = stateFile(repoName);
+// What the repo's state, lock and log files are named after: its folder's name for people, and a
+// hash of its full path, so two repos with the same folder name never share a file.
+export function repoId(repoDir) {
+  const dir = truePath(repoDir);
+  return `${path.basename(dir)}-${crypto.createHash('sha1').update(dir).digest('hex').slice(0, 8)}`;
+}
+
+export const stateFile = (repoDir) => path.join(autocleanHome(), 'state', `${repoId(repoDir)}.json`);
+
+export function loadState(repoDir) {
+  const file = stateFile(repoDir);
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf8');
@@ -34,8 +49,8 @@ export function loadState(repoName) {
 }
 
 // Writes to a temp file and renames it, so an interrupted run never leaves half a state file.
-export function saveState(repoName, state) {
-  const file = stateFile(repoName);
+export function saveState(repoDir, state) {
+  const file = stateFile(repoDir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);

@@ -110,6 +110,18 @@ test('a call that times out kills claude and everything it started, and counts a
   assert.equal(await goneSoon(pid), true, 'the grandchild is still running');
 });
 
+test('a call that ran and reported no cost counts at the role\'s cap', async () => {
+  withFake({ cleaner: [{ crash: true }, { output: { action: 'removed', reason: 'r' }, noCost: true }] });
+  const crashed = await callAgent('cleaner', cleanerVars, { cwd });
+  assert.equal(crashed.ok, false);
+  assert.equal(crashed.brokeOff, true);
+  assert.match(crashed.error, /exit 137/);
+  assert.equal(crashed.costUsd, ROLES.cleaner.budgetUsd);
+  const answered = await callAgent('cleaner', cleanerVars, { cwd });
+  assert.equal(answered.ok, true);
+  assert.equal(answered.costUsd, ROLES.cleaner.budgetUsd);
+});
+
 test('a budget error is a failed call whose cost still counts', async () => {
   withFake({ cleaner: [{ error: 'Reached maximum budget', cost: 0.75 }] });
   const r = await callAgent('cleaner', cleanerVars, { cwd });
@@ -173,6 +185,7 @@ test('a missing claude binary, or a git that will not start, is a failed call, n
   assert.equal(r.ok, false);
   assert.match(r.error, /^could not run claude: /);
   assert.equal(r.brokeOff, true);
+  assert.equal(r.costUsd, 0, 'claude never ran');
   process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), 'empty-'));
   r = await callAgent('cleaner', cleanerVars, { cwd });
   assert.equal(r.ok, false);
@@ -186,6 +199,7 @@ test('non-JSON stdout is a failed call', async () => {
   const r = await callAgent('cleaner', cleanerVars, { cwd });
   assert.equal(r.ok, false);
   assert.match(r.error, /JSON/);
+  assert.equal(r.costUsd, ROLES.cleaner.budgetUsd);
 });
 
 test('a push to the owner\'s remote fails however an agent runs it, while pushes elsewhere still work', async () => {

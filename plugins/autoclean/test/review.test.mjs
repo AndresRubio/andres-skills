@@ -115,6 +115,99 @@ test('a reviewer call that errors makes ok false and its cost still counts', asy
   assert.ok(Math.abs(budget.spent - 1.8) < 1e-9);
 });
 
+const OUTAGE = { apiError: 'API Error: Overloaded', cost: 0.2 };
+const callsPerRole = (claude) => {
+  const count = Object.fromEntries(REVIEWERS.map((r) => [r, 0]));
+  for (const { role } of calls(claude, 'claude')) count[role] += 1;
+  return count;
+};
+
+test('a reviewer call that broke off is tried once more, and its second answer counts', async () => {
+  const { dir, commits } = setup();
+  const script = allPass(commits);
+  script['behaviour-unchanged'] = [OUTAGE, verdicts(commits, { [commits[1].sha]: 'changes the output' })];
+  const claude = withFake(script);
+  const budget = { spent: 0, limit: 100 };
+  const lines = [];
+  const review = await reviewCommits({ dir, commits, budget, log: (line) => lines.push(line) });
+  assert.equal(review.ok, true);
+  assert.deepEqual(review.errors, []);
+  assert.deepEqual(review.failed, [{ sha: commits[1].sha, reviewer: 'behaviour-unchanged', reason: 'changes the output' }]);
+  assert.deepEqual(callsPerRole(claude), { 'only-deletes': 1, 'behaviour-unchanged': 2, 'stays-on-list': 1, 'no-leftovers': 1 });
+  // Three first answers, the call that broke off, and the second answer.
+  assert.ok(Math.abs(budget.spent - 0.6) < 1e-9, String(budget.spent));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /the reviewer checking that behaviour stays the same.*Overloaded.*again/);
+});
+
+test('a reviewer call that breaks off twice is not tried a third time', async () => {
+  const { dir, commits } = setup();
+  const script = allPass(commits);
+  script['only-deletes'] = [OUTAGE, { ...OUTAGE, apiError: 'API Error: still down' }, verdicts(commits)];
+  const claude = withFake(script);
+  const review = await reviewCommits({ dir, commits, budget: { spent: 0, limit: 100 } });
+  assert.equal(review.ok, false);
+  assert.equal(review.errors.length, 1);
+  assert.match(review.errors[0], /still down/);
+  assert.equal(callsPerRole(claude)['only-deletes'], 2);
+});
+
+test('reviewer calls that crash count at their caps, so a second try cannot take the repo past its budget', async () => {
+  // The four caps add up to $3. With $5 of $8 spent, the first round may use up the rest.
+  for (const [spent, tries, after] of [[5, 1, 8], [2, 2, 8]]) {
+    const { dir, commits } = setup();
+    const claude = withFake(Object.fromEntries(REVIEWERS.map((r) => [r, [{ crash: true }, { crash: true }, { crash: true }]])));
+    const budget = { spent, limit: 8 };
+    const review = await reviewCommits({ dir, commits, budget });
+    assert.equal(review.ok, false);
+    assert.deepEqual(Object.values(callsPerRole(claude)), Array(4).fill(tries), `$${spent} spent`);
+    assert.equal(budget.spent, after, `$${spent} spent`);
+  }
+});
+
+test('no reviewer is tried again once the others have failed every commit', async () => {
+  const { dir, commits } = setup();
+  const [a, b, c] = commits.map((commit) => commit.sha);
+  const script = allPass(commits);
+  script['only-deletes'] = [verdicts(commits, { [a]: 'too much', [b]: 'too much' })];
+  script['no-leftovers'] = [verdicts(commits, { [c]: 'left a note' })];
+  script['behaviour-unchanged'] = [OUTAGE, verdicts(commits)];
+  const claude = withFake(script);
+  const lines = [];
+  const review = await reviewCommits({ dir, commits, budget: { spent: 0, limit: 100 }, log: (line) => lines.push(line) });
+  assert.equal(callsPerRole(claude)['behaviour-unchanged'], 1);
+  assert.equal(review.ok, false);
+  assert.deepEqual(review.failed.map((f) => f.sha).sort(), [a, b, c].sort());
+  assert.match(lines.join('\n'), /not tried again, since every commit already failed review/);
+});
+
+test('no reviewer is tried again when one of them used up its own cap, since the run ends anyway', async () => {
+  const { dir, commits } = setup();
+  const script = allPass(commits);
+  script['only-deletes'] = [OUTAGE, verdicts(commits)];
+  script['behaviour-unchanged'] = [{ error: 'budget', cost: 1.5 }, verdicts(commits)];
+  const claude = withFake(script);
+  const review = await reviewCommits({ dir, commits, budget: { spent: 0, limit: 100 } });
+  assert.equal(review.ok, false);
+  assert.equal(review.errors.length, 2);
+  assert.deepEqual(Object.values(callsPerRole(claude)), [1, 1, 1, 1]);
+});
+
+test('a second try only starts when its cap fits in what is left of the budget', async () => {
+  // The first round costs 0.5, and the reviewer that broke off may spend up to 1.5 again.
+  for (const [limit, tries] of [[2.1, 2], [1.9, 1]]) {
+    const { dir, commits } = setup();
+    const script = allPass(commits);
+    script['behaviour-unchanged'] = [OUTAGE, verdicts(commits)];
+    const claude = withFake(script);
+    const lines = [];
+    const review = await reviewCommits({ dir, commits, budget: { spent: 0, limit }, log: (line) => lines.push(line) });
+    assert.equal(callsPerRole(claude)['behaviour-unchanged'], tries, `limit ${limit}`);
+    assert.equal(review.ok, tries === 2, `limit ${limit}`);
+    if (tries === 1) assert.match(lines.join('\n'), /budget/);
+  }
+});
+
 test('a check that fails after the rebuild abandons', async () => {
   const { dir, baseRef, commits } = setup();
   const failed = [{ sha: commits[1].sha, reviewer: 'stays-on-list', reason: 'x' }];

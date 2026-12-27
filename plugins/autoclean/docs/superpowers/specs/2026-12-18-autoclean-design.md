@@ -86,7 +86,7 @@ plugins/autoclean/
     report.mjs                             the log and the summary
     review.mjs                             the four reviewers and the rebuild of the branch
     run.mjs                                one run on one repo, and find
-    state.mjs                              the state file and autoclean's home folder
+    state.mjs                              the state file, autoclean's home folder and the name a repo's files get
     sweep.mjs                              the sweep over a projects folder
     words.mjs                              plain words for outcomes and statuses in the summary and pull request
   skills/autoclean/prompts/*.md            cleaner, fixer and the four reviewers
@@ -144,7 +144,7 @@ Default exclusions (Claude's call, from a dry run on boe-agent on 2026-12-18, wh
    - stays on the list: it removes only its own candidate and what that candidate alone needed;
    - no agent leftovers: no comments, notes or files about the removal itself.
 
-   The reviewers only read. The driver notes HEAD and the worktree's status before they run, and if HEAD moved or the worktree has any new change, tracked or untracked, the run ends as `abandoned` with the reason "a reviewer changed the branch or the worktree". New ignored files, such as a test cache, are deleted. A commit that a reviewer left out of its answer, with no verdict, stays out of the pull request but is not recorded in state, the same as a dropped commit in the next step, so a reviewer's formatting slip doesn't hide a good candidate. A commit that some reviewer did fail is recorded as failed. A reviewer call that fails, on a timeout or an error from the API, ends the run as `abandoned` with the reason "a reviewer call failed", so no commit from that run goes on, though the failures the other reviewers reported are still recorded.
+   The reviewers only read. The driver notes HEAD and the worktree's status before they run, and if HEAD moved or the worktree has any new change, tracked or untracked, the run ends as `abandoned` with the reason "a reviewer changed the branch or the worktree". New ignored files, such as a test cache, are deleted. A commit that a reviewer left out of its answer, with no verdict, stays out of the pull request but is not recorded in state, the same as a dropped commit in the next step, so a reviewer's formatting slip doesn't hide a good candidate. A commit that some reviewer did fail is recorded as failed. A reviewer call that breaks off (a timeout, a crash, a `claude` that never started, an error from the API) says nothing about the commits, so the driver makes it once more. It only does so when that can still save the run and stay in budget: every reviewer call that failed broke off, some commit has not failed review yet, and new calls at their own caps fit in what is left of the repo's budget. A reviewer call that fails for good ends the run as `abandoned` with the reason "a reviewer call failed", so no commit from that run goes on, though the failures the other reviewers reported are still recorded.
 9. Rebuild the branch from its base with only the commits that passed every check. A commit that no longer applies once the failed ones are gone (the next removal in the same file, say) is dropped as well, is not recorded in state, and is tried again next run. If any commit was dropped, run the check again, and if it fails, abandon the run. If no commit is left, the run ends with no removal.
 10. Push the last kept commit by its sha to `autoclean/<date>` on the remote and open the pull request, or keep the local branch when there is no remote. Pushing by sha rather than by branch name means the pull request holds exactly the commits the run checked and lists. Remove the worktree and keep the branch.
 
@@ -162,7 +162,7 @@ Neither the deny list nor the rewrite is a sandbox, and the agents have Bash. A 
 
 Around each cleaner and fixer call the driver also records the index and puts it back afterwards, and deletes every untracked path the call created, ignored ones included, so nothing the agent left outside a tracked file can make the check pass. Paths that were there before the call stay, and so does anything inside an ignored folder that was there before, such as `.venv` or `node_modules`.
 
-A call gets 20 minutes. `claude` runs in its own process group, and on a timeout the whole group is killed. A call that times out reports no cost, so it counts at its role's spending cap.
+A call gets 20 minutes. `claude` runs in its own process group, and on a timeout the whole group is killed. A call that times out or crashes reports no cost, so it counts at its role's spending cap. One that never started costs nothing.
 
 | Role | Model and effort | Why |
 |---|---|---|
@@ -191,7 +191,7 @@ SIGKILL can't be caught. A run killed that way leaves its agent running until th
 
 ### State and reports (Claude's call)
 
-Outside every repo, under `~/.autoclean/`: `state/<repo>.json`, `locks/<repo>-<hash>.json` while a run lasts, and `runs/<date>/`, which keeps one log per repo plus `summary.md`. Worktrees live in `~/.autoclean/worktrees/` while a run lasts. The summary is written for a person: each repo opens with a sentence saying what happened, and each candidate that didn't make it says why in words, never with a status or outcome code.
+Outside every repo, under `~/.autoclean/`: `state/<repo>-<hash>.json`, `locks/<repo>-<hash>.json` while a run lasts, and `runs/<date>/`, which keeps one log per repo, `<repo>-<hash>.log`, plus `summary.md`. The hash is of the repo's full path with links followed, so two repos with the same folder name never share a file and one repo has the same files however its path is typed. A repo that is moved or renamed starts with no state. Worktrees live in `~/.autoclean/worktrees/` while a run lasts. The summary is written for a person: each repo opens with a sentence saying what happened, and each candidate that didn't make it says why in words, never with a status or outcome code.
 
 The state file records each candidate that failed or was turned down, with the reason and the hash of its file, so a candidate that keeps failing doesn't take a slot every week. That covers five outcomes:
 

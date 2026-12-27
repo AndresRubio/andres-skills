@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { autocleanHome } from './state.mjs';
+import { autocleanHome, repoId } from './state.mjs';
 import { joinList, outcomeLine, statusLine } from './words.mjs';
 
 /**
@@ -19,10 +19,12 @@ function runDir(date) {
   return path.join(autocleanHome(), 'runs', date);
 }
 
-export function logLine(date, repo, line) {
-  const dir = runDir(date);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.appendFileSync(path.join(dir, `${repo}.log`), `${line}\n`);
+export const logFile = (date, repoDir) => path.join(runDir(date), `${repoId(repoDir)}.log`);
+
+export function logLine(date, repoDir, line) {
+  const file = logFile(date, repoDir);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${line}\n`);
 }
 
 function keptLine({ sha, candidate, change }) {

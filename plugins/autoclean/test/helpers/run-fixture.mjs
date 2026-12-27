@@ -53,10 +53,11 @@ process.exit(out ? 3 : 0);
 
 // A fake `claude` in front of fakeClaude: reviewer calls answer with a verdict for every commit
 // named in the prompt (failing those whose key is in failKeys, leaving out those in omitKeys for
-// omitRole, and failing the whole call for errorRole). The only-deletes reviewer first runs
+// omitRole, failing the whole call for errorRole, and failing the first call of outageRole the way
+// an API outage does). The only-deletes reviewer first runs
 // reviewerRun with `sh -c` when it is set. Every other role goes to fakeClaude. Every call is
 // logged to <dir>/claude.calls.
-export function fakeAgents(script, { failKeys = [], errorRole = null, omitKeys = [], omitRole = null, reviewerRun = null } = {}) {
+export function fakeAgents(script, { failKeys = [], errorRole = null, outageRole = null, omitKeys = [], omitRole = null, reviewerRun = null } = {}) {
   const inner = fakeClaude(script);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-agents-'));
   const body = `#!${process.execPath}
@@ -69,6 +70,12 @@ fs.appendFileSync(${JSON.stringify(path.join(dir, 'claude.calls'))}, JSON.string
 if (${JSON.stringify(REVIEWERS)}.includes(role)) {
   const print = (o) => process.stdout.write(JSON.stringify({ type: 'result', result: '', total_cost_usd: 0.05, ...o }) + '\\n');
   if (role === ${JSON.stringify(errorRole)}) { print({ subtype: 'error_max_budget_usd', is_error: true, errors: ['over budget'] }); process.exit(1); }
+  const outage = ${JSON.stringify(path.join(dir, 'outage-over'))};
+  if (role === ${JSON.stringify(outageRole)} && !fs.existsSync(outage)) {
+    fs.writeFileSync(outage, '');
+    print({ subtype: 'success', is_error: true, terminal_reason: 'api_error', result: 'API Error: Overloaded' });
+    process.exit(1);
+  }
   if (role === 'only-deletes' && ${JSON.stringify(reviewerRun)}) spawnSync('sh', ['-c', ${JSON.stringify(reviewerRun)}], { stdio: 'ignore' });
   const fail = ${JSON.stringify(failKeys)};
   const omit = role === ${JSON.stringify(omitRole)} ? ${JSON.stringify(omitKeys)} : [];
