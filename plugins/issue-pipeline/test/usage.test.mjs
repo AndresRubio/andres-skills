@@ -104,6 +104,16 @@ test('usageFromTranscripts dedupes by message id, splits subagents, finds the co
   assert.equal(usageFromTranscripts([{ main, subagents: sub }], { prices: P, cacheTtlMinutes: 120 }).pausesOverCacheTtl, 0);
 });
 
+test('usageFromTranscripts prices a run on Opus 5.6 with Sonnet 5.6 subagents from the shipped table', () => {
+  const usage = u(1_000_000, 2_000_000, 10_000_000, 8_000_000, { cache_creation: { ephemeral_5m_input_tokens: 3_000_000, ephemeral_1h_input_tokens: 5_000_000 } });
+  const main = [msg('a', '2026-12-27T10:00:00Z', 'claude-opus-5-6', usage)];
+  const sub = [[msg('b', '2026-12-27T10:01:00Z', 'claude-sonnet-5-6', usage)]];
+  const r = usageFromTranscripts([{ main, subagents: sub }]);
+  assert.deepEqual(r.unpriced, []);
+  assert.equal(r.usdSubagents, 2 + 20 + 1 + 7.5 + 20);
+  assert.equal(r.usd, (4 + 40 + 2 + 15 + 40) + r.usdSubagents);
+});
+
 test('usageFromTranscripts: the last line per message id wins, because an early line can carry a partial output_tokens', () => {
   const main = [
     msg('a', '2026-10-20T10:00:05Z', 'm-big', u(10, 3, 5000, 2000)),
