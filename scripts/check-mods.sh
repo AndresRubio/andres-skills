@@ -1,5 +1,5 @@
 #!/bin/sh
-# Validates and tests each mod: every plugins/<name>/ without its own package.json.
+# Validates, type-checks and tests each mod: every plugins/<name>/ without its own package.json.
 # A mod's hooks/hooks.json names a hooks module, or it has command hooks with
 # Python tests at tests/test_*.py. A folder that is neither fails the run, so a
 # mod can't drop out of CI by losing its tests. CI runs this on pull requests
@@ -29,7 +29,42 @@ else
 fi
 
 log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+scratch=$(mktemp -d)
+trap 'rm -rf "$log" "$scratch"' EXIT
+
+is_module() { grep -q '"modules"' "$1/hooks/hooks.json" 2>/dev/null; }
+
+# Each TypeScript mod's tsconfig.json extends types that Claude Code writes into the mod's
+# folder when it loads it with CLAUDE_CODE_PLUGIN_DIR_WATCH on. This starts one session that
+# loads them all and answers /cost, which calls no model. The empty config folder keeps it away
+# from the person's settings and login, and the empty working folder keeps the mods idle.
+write_types() {
+  repo=$PWD
+  set --
+  for dir in $dirs; do
+    if [ ! -f "$dir/package.json" ] && is_module "$dir"; then set -- "$@" --plugin-dir "$repo/$dir"; fi
+  done
+  [ $# -eq 0 ] && return 0
+  mkdir "$scratch/config" "$scratch/cwd"
+  (cd "$scratch/cwd" && CLAUDE_CONFIG_DIR="$scratch/config" CLAUDE_CODE_PLUGIN_DIR_WATCH=1 \
+    claude -p /cost "$@" </dev/null)
+}
+
+# The types an earlier Claude Code wrote stay in the folder, so their version is checked too.
+type_check() {
+  if ! grep -qF "Written by Claude Code $claude_version." "$1/.claude-plugin/types/claude-code/index.d.ts"; then
+    echo "Claude Code $claude_version wrote no types for $1"
+    return 1
+  fi
+  npx --yes -p typescript@7.1.2 tsc -p "$1"
+}
+
+claude_version=$(claude --version | cut -d ' ' -f 1)
+if ! write_types >"$log" 2>&1; then
+  cat "$log"
+  echo "Claude Code could not load the mods to write their types"
+  exit 1
+fi
 failed=''
 checked=0
 
@@ -42,7 +77,7 @@ for dir in $dirs; do
       failed="$failed $name"
     fi
     continue
-  elif grep -q '"modules"' "$dir/hooks/hooks.json" 2>/dev/null; then
+  elif is_module "$dir"; then
     kind=module
   elif [ -f "$dir/hooks/hooks.json" ] && ls "$dir"/tests/test_*.py >/dev/null 2>&1; then
     kind=python
@@ -88,6 +123,15 @@ for dir in $dirs; do
       echo "$name: tests FAILED"
       failed="$failed $name"
     fi
+    continue
+  fi
+
+  if type_check "$dir" >"$log" 2>&1; then
+    echo "$name: type check passed"
+  else
+    cat "$log"
+    echo "$name: type check FAILED"
+    failed="$failed $name"
     continue
   fi
 

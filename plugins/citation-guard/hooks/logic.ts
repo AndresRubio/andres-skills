@@ -315,8 +315,6 @@ export function applyEdit(text: string, oldString: string, newString: string, re
 // What the model and the user read
 // ---------------------------------------------------------------------------
 
-export const isChanged = (c: Change) => c.from !== undefined && c.to !== undefined
-
 export function changeLine(c: Change): string {
   return `${c.where} ${c.field}: ${c.from ?? '(new)'} -> ${c.to ?? '(removed)'}`
 }

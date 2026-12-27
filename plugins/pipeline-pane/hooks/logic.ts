@@ -528,99 +528,84 @@ export function reduce(world: World, signals: readonly Signal[], now: number): S
     }
 
     if (!isOpen(run)) continue
-    const current: PipelineRun = run
-
-    switch (signal.kind) {
-      case 'stage': {
-        run = withMark(current, signal.stage, signal.at ?? now)
-        if (run !== current) isMilestone = true
-        break
-      }
-      case 'vars': {
-        const v = signal.vars
-        const pick = (value: string | undefined, old: string | undefined) => (value !== undefined && value !== '' ? value : old)
-        const mode: Mode = v.MODE === 'auto' || v.MODE === 'interactive' ? v.MODE : current.mode
-        const next: PipelineRun = { ...current, hasVars: true, mode }
-        const key = pick(v.KEY, current.key)
-        const number = pick(v.NUMBER, current.number)
-        const repo = pick(v.REPO, current.repo)
-        const branch = pick(v.BRANCH, current.branch)
-        if (key !== undefined) next.key = key
-        if (number !== undefined) next.number = number
-        if (repo !== undefined) next.repo = repo
-        if (branch !== undefined) next.branch = branch
-        const isSame =
-          current.hasVars && next.key === current.key && next.number === current.number && next.repo === current.repo &&
-          next.branch === current.branch && next.mode === current.mode
-        if (!isSame) run = next
-        break
-      }
-      case 'title':
-        if (current.title === undefined) run = { ...current, title: clip(signal.title, 80) }
-        break
-      case 'file':
-        // progress.md's ticks follow the stage marks the pane already shows.
-        if (signal.tool === 'Edit' && signal.file === 'progress.md') break
-        run = withEvent(current, `${signal.tool === 'Write' ? 'wrote' : 'edited'} ${signal.file}`, now)
-        break
-      case 'skill':
-        run = withEvent(current, `skill ${signal.skill}`, now)
-        break
-      case 'bash': {
-        const done = applyBash(current, signal.signal, signal.output ?? '', now)
-        if ('close' in done) {
-          close(done.close)
-        } else {
-          if (done.run.marks !== current.marks) isMilestone = true
-          run = done.run
-        }
-        break
-      }
-      case 'run-dir-gone':
-        close(current.pendingOutcome ?? endWithoutComment(current, 'run folder removed'))
-        break
-      case 'turn-start':
-        if (current.status === 'waiting') run = { ...current, status: 'running' }
-        break
-      case 'turn-end': {
-        if (current.pendingOutcome !== undefined) {
-          close(current.pendingOutcome)
-          break
-        }
-        // An automatic run never asks the user anything: its main turn ending ends the run.
-        if (current.mode === 'auto') {
-          close(endWithoutComment(current, 'the run ended without a report'))
-          break
-        }
-        const waiting: PipelineRun = { ...current, status: 'waiting' }
-        run = signal.isAborted ? withEvent(waiting, 'interrupted', now) : waiting
-        break
-      }
-      case 'agent-start': {
-        const agent: Subagent = { id: signal.id, description: clip(signal.description, 60), startedAt: now }
-        run = withEvent({ ...current, subagents: [...current.subagents, agent] }, `subagent started: ${agent.description}`, now)
-        break
-      }
-      case 'agent-end': {
-        const agent = current.subagents.find(one => one.id === signal.id)
-        if (agent === undefined) break
-        const subagents = current.subagents.filter(one => one.id !== signal.id)
-        run = withEvent(
-          { ...current, subagents },
-          `subagent finished: ${agent.description} (${fmtDuration(now - agent.startedAt)})`,
-          now,
-        )
-        break
-      }
-      case 'session-end': {
-        const resume = current.key === undefined ? '' : `; /${SHIP_COMMAND} ${current.key} resumes it`
-        const why = signal.reason === 'clear' ? `session cleared${resume}` : `session ended${resume}`
-        close(current.pendingOutcome ?? endWithoutComment(current, why))
-        break
-      }
+    const done = applySignal(run, signal, now)
+    if ('close' in done) {
+      close(done.close)
+    } else {
+      if (done.run.marks !== run.marks) isMilestone = true
+      run = done.run
     }
   }
   return { run, closed, started, isMilestone }
+}
+
+type RunSignal = Exclude<Signal, { kind: 'start' }>
+type Applied = { run: PipelineRun } | { close: PendingOutcome }
+
+// What one signal does to an open run: the run as it now stands, or how it ended.
+function applySignal(run: PipelineRun, signal: RunSignal, now: number): Applied {
+  switch (signal.kind) {
+    case 'stage':
+      return { run: withMark(run, signal.stage, signal.at ?? now) }
+    case 'vars':
+      return { run: withVars(run, signal.vars) }
+    case 'title':
+      return { run: run.title === undefined ? { ...run, title: clip(signal.title, 80) } : run }
+    case 'file':
+      // progress.md's ticks follow the stage marks the pane already shows.
+      if (signal.tool === 'Edit' && signal.file === 'progress.md') return { run }
+      return { run: withEvent(run, `${signal.tool === 'Write' ? 'wrote' : 'edited'} ${signal.file}`, now) }
+    case 'skill':
+      return { run: withEvent(run, `skill ${signal.skill}`, now) }
+    case 'bash':
+      return applyBash(run, signal.signal, signal.output ?? '', now)
+    case 'run-dir-gone':
+      return { close: run.pendingOutcome ?? endWithoutComment(run, 'run folder removed') }
+    case 'turn-start':
+      return { run: run.status === 'waiting' ? { ...run, status: 'running' } : run }
+    case 'turn-end': {
+      if (run.pendingOutcome !== undefined) return { close: run.pendingOutcome }
+      // An automatic run never asks the user anything: its main turn ending ends the run.
+      if (run.mode === 'auto') return { close: endWithoutComment(run, 'the run ended without a report') }
+      const waiting: PipelineRun = { ...run, status: 'waiting' }
+      return { run: signal.isAborted ? withEvent(waiting, 'interrupted', now) : waiting }
+    }
+    case 'agent-start': {
+      const agent: Subagent = { id: signal.id, description: clip(signal.description, 60), startedAt: now }
+      return { run: withEvent({ ...run, subagents: [...run.subagents, agent] }, `subagent started: ${agent.description}`, now) }
+    }
+    case 'agent-end': {
+      const agent = run.subagents.find(one => one.id === signal.id)
+      if (agent === undefined) return { run }
+      const subagents = run.subagents.filter(one => one.id !== signal.id)
+      const text = `subagent finished: ${agent.description} (${fmtDuration(now - agent.startedAt)})`
+      return { run: withEvent({ ...run, subagents }, text, now) }
+    }
+    case 'session-end': {
+      const resume = run.key === undefined ? '' : `; /${SHIP_COMMAND} ${run.key} resumes it`
+      const why = signal.reason === 'clear' ? `session cleared${resume}` : `session ended${resume}`
+      return { close: run.pendingOutcome ?? endWithoutComment(run, why) }
+    }
+  }
+}
+
+// What vars.sh says about the run. An empty value keeps the old one.
+function withVars(run: PipelineRun, vars: Readonly<Record<string, string>>): PipelineRun {
+  const pick = (value: string | undefined, old: string | undefined) => (value !== undefined && value !== '' ? value : old)
+  const mode: Mode = vars.MODE === 'auto' || vars.MODE === 'interactive' ? vars.MODE : run.mode
+  const next: PipelineRun = { ...run, hasVars: true, mode }
+  const key = pick(vars.KEY, run.key)
+  const number = pick(vars.NUMBER, run.number)
+  const repo = pick(vars.REPO, run.repo)
+  const branch = pick(vars.BRANCH, run.branch)
+  if (key !== undefined) next.key = key
+  if (number !== undefined) next.number = number
+  if (repo !== undefined) next.repo = repo
+  if (branch !== undefined) next.branch = branch
+  const isSame =
+    run.hasVars && next.key === run.key && next.number === run.number && next.repo === run.repo &&
+    next.branch === run.branch && next.mode === run.mode
+  return isSame ? run : next
 }
 
 // A stage-mark seen twice (the tool call, then stages.jsonl) is one mark.
@@ -635,9 +620,7 @@ function withMark(run: PipelineRun, stage: string, at: number): PipelineRun {
   }
 }
 
-type BashResult = { run: PipelineRun } | { close: PendingOutcome }
-
-function applyBash(run: PipelineRun, signal: BashSignal, output: string, now: number): BashResult {
+function applyBash(run: PipelineRun, signal: BashSignal, output: string, now: number): Applied {
   switch (signal.kind) {
     case 'stage':
       return { run: withMark(run, signal.stage, now) }
