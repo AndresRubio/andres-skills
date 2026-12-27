@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { autocleanHome } from './state.mjs';
+import { autocleanHome, repoId } from './state.mjs';
 
 // One run per repo at a time. The lock file holds the run's process id and, once it has one, its
 // worktree, so the next run can clean up after a run that was killed before it could.
@@ -10,12 +10,7 @@ import { autocleanHome } from './state.mjs';
 // another program. No run comes near it, since every call in a run has a time limit.
 const STALE_AFTER_MS = 24 * 60 * 60_000;
 
-// Keyed by the repo's full path, so two repos with the same folder name never share a lock.
-export function lockFile(repoDir) {
-  const dir = path.resolve(repoDir);
-  const id = crypto.createHash('sha1').update(dir).digest('hex').slice(0, 8);
-  return path.join(autocleanHome(), 'locks', `${path.basename(dir)}-${id}.json`);
-}
+export const lockFile = (repoDir) => path.join(autocleanHome(), 'locks', `${repoId(repoDir)}.json`);
 
 function alive(pid) {
   try {

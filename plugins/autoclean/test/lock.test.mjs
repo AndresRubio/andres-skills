@@ -28,6 +28,12 @@ test('a lock records the repo and its worktree, leaves no scratch files, and is 
   assert.deepEqual(fs.readdirSync(lockDir()), []);
 });
 
+test('a repo reached through a symlink has the same lock', () => {
+  const link = `${repo}-link`;
+  fs.symlinkSync(repo, link);
+  assert.equal(lockFile(link), lockFile(repo));
+});
+
 test('a lock that can\'t be parsed counts as stale and is taken over', () => {
   fs.mkdirSync(lockDir(), { recursive: true });
   fs.writeFileSync(lockFile(repo), '{"pid": 12');

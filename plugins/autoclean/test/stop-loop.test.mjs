@@ -24,7 +24,7 @@ test('a stop during the second cleaner call keeps the first candidate\'s outcome
   const res = await runRepo(repo, { date: DATE });
   assert.equal(res.status, 'stopped', res.reason);
   assert.ok(Date.now() - started < 20_000, 'the waiting cleaner was killed');
-  const recorded = Object.values(loadState(path.basename(repo)).recorded);
+  const recorded = Object.values(loadState(repo).recorded);
   assert.equal(recorded.length, 1);
   assert.equal(recorded[0].outcome, 'skipped');
   assert.deepEqual(fs.readdirSync(path.join(home, 'worktrees')), []);

@@ -11,6 +11,8 @@ import path from 'node:path';
 //   error                                   the call hit its spending cap: is_error, error_max_budget_usd
 //   apiError, terminalReason                the API failed: is_error with subtype success, as claude prints it,
 //                                           and the reason it ended (api_error when not given)
+//   crash                                   exits 137 with no output, as a killed claude does
+//   noCost                                  leaves total_cost_usd out of the result JSON
 // Each call logs { argv, role, cwd } as one JSON line to <dir>/claude.calls. A role with no
 // response left prints an error result and exits 1.
 export function fakeClaude(script) {
@@ -40,7 +42,8 @@ for (const e of response.edits || []) {
   else { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, e.to); }
 }
 if (response.run) spawnSync('sh', ['-c', response.run], { cwd: process.cwd(), stdio: 'ignore' });
-const cost = response.cost ?? 0;
+if (response.crash) process.exit(137);
+const cost = response.noCost ? undefined : response.cost ?? 0;
 if (response.error) {
   print({ subtype: 'error_max_budget_usd', is_error: true, errors: [response.error], total_cost_usd: cost });
   process.exit(1);

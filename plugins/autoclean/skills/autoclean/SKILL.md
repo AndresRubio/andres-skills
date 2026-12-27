@@ -23,6 +23,6 @@ node "<this skill's base directory>/scripts/autoclean.mjs" run "$(git rev-parse 
 
 Add `--budget <usd>` only when the user names a spending cap for the repo. The default is $8.
 
-When the command finishes, it prints the path of the summary file and then the summary. Relay the summary to the user: the sentence under the repo's heading that says what happened, the pull request link or the local branch, what was kept (and which items only stopped being exported), what was left alone and why, and the cost. When the run made no pull request or branch, give the reason it printed. A run that gets SIGINT or SIGTERM kills its agent, removes its worktree and says it was stopped, once any git command that is running has returned. The full log for the repo is in the same folder as the summary, in `<repo>.log`.
+When the command finishes, it prints the path of the summary file and then the summary. Relay the summary to the user: the sentence under the repo's heading that says what happened, the pull request link or the local branch, what was kept (and which items only stopped being exported), what was left alone and why, and the cost. When the run made no pull request or branch, give the reason it printed. A run that gets SIGINT or SIGTERM kills its agent, removes its worktree and says it was stopped, once any git command that is running has returned. The full log for the repo is in the same folder as the summary, in `<repo>-<hash>.log`.
 
 Don't edit the repo, commit, push or open a pull request yourself, during or after the run. The script does all of that.

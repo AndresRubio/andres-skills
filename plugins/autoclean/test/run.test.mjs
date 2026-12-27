@@ -6,6 +6,7 @@ import path from 'node:path';
 import { runRepo } from '../skills/autoclean/scripts/lib/run.mjs';
 import { sweep } from '../skills/autoclean/scripts/lib/sweep.mjs';
 import { loadState } from '../skills/autoclean/scripts/lib/state.mjs';
+import { logFile } from '../skills/autoclean/scripts/lib/report.mjs';
 import { git } from '../skills/autoclean/scripts/lib/git.mjs';
 import { lockFile } from '../skills/autoclean/scripts/lib/lock.mjs';
 import { REVIEWERS } from '../skills/autoclean/scripts/lib/agent.mjs';
@@ -67,10 +68,10 @@ test('the happy path removes both candidates, opens a pull request, leaves no wo
   assert.equal(create[create.indexOf('--base') + 1], 'main');
   assert.equal(create[create.indexOf('--title') + 1], 'Remove 2 unused functions');
   assert.deepEqual(worktreesLeft(), []);
-  assert.deepEqual(loadState(path.basename(repo)).recorded, {});
+  assert.deepEqual(loadState(repo).recorded, {});
   const remoteBranches = git(repo, 'ls-remote', '--heads', 'origin', 'autoclean/*');
   assert.match(remoteBranches, /refs\/heads\/autoclean\/2026-12-18/);
-  const log = fs.readFileSync(path.join(home, 'runs', DATE, `${path.basename(repo)}.log`), 'utf8');
+  const log = fs.readFileSync(logFile(DATE, repo), 'utf8');
   assert.match(log, /committed/);
   // The repo's own checkout is untouched.
   assert.equal(fs.readFileSync(path.join(repo, 'app.py'), 'utf8'), APP);
@@ -133,7 +134,7 @@ test('a closed, unmerged pull request records its keys as rejected, once, and th
   const bins = onPath({ entries: [ENTRIES[0]], gh });
   const first = await runRepo(repo, { date: DATE });
   assert.equal(first.status, 'nothing');
-  const state = loadState(path.basename(repo));
+  const state = loadState(repo);
   assert.deepEqual(Object.keys(state.recorded), [KEY_ONE]);
   assert.equal(state.recorded[KEY_ONE].outcome, 'rejected');
   assert.equal(state.recorded[KEY_ONE].fileHash, git(repo, 'rev-parse', 'origin/main:app.py'));
@@ -143,7 +144,7 @@ test('a closed, unmerged pull request records its keys as rejected, once, and th
   const second = await runRepo(repo, { date: DATE });
   assert.equal(second.status, 'nothing');
   assert.deepEqual(second.recorded, []);
-  assert.deepEqual(loadState(path.basename(repo)).seenPrs, [3]);
+  assert.deepEqual(loadState(repo).seenPrs, [3]);
   assert.deepEqual(calls(bins.claude, 'claude'), []);
 });
 
@@ -165,7 +166,7 @@ test('a skipped candidate is recorded with its outcome and the file hash of the 
   const res = await runRepo(repo, { date: DATE });
   assert.equal(res.status, 'pr', res.reason);
   assert.deepEqual(res.kept.map((k) => k.candidate.key), [KEY_TWO]);
-  const state = loadState(path.basename(repo));
+  const state = loadState(repo);
   assert.deepEqual(state.recorded[KEY_ONE], { outcome: 'skipped', reason: 'used by getattr', fileHash: git(repo, 'rev-parse', 'origin/main:app.py'), date: DATE });
   assert.deepEqual(res.recorded.map((r) => r.outcome), ['skipped']);
 });
@@ -176,10 +177,10 @@ test('a commit failing review is recorded failed-review with the reviewer, and t
   const res = await runRepo(repo, { date: DATE });
   assert.equal(res.status, 'pr', res.reason);
   assert.deepEqual(res.kept.map((k) => k.candidate.key), [KEY_TWO]);
-  const entry = loadState(path.basename(repo)).recorded[KEY_ONE];
+  const entry = loadState(repo).recorded[KEY_ONE];
   assert.equal(entry.outcome, 'failed-review');
   for (const reviewer of REVIEWERS) assert.ok(entry.reason.includes(`${reviewerName(reviewer)} said "removed too much"`), entry.reason);
-  assert.equal(loadState(path.basename(repo)).recorded[KEY_TWO], undefined);
+  assert.equal(loadState(repo).recorded[KEY_TWO], undefined);
 });
 
 test('every commit failing review abandons the run with no removal survived and deletes the branch', async () => {
@@ -189,11 +190,38 @@ test('every commit failing review abandons the run with no removal survived and 
   assert.equal(res.status, 'abandoned');
   assert.equal(res.reason, 'no removal survived');
   assert.deepEqual(res.kept, []);
-  const state = loadState(path.basename(repo));
+  const state = loadState(repo);
   assert.deepEqual(Object.values(state.recorded).map((e) => e.outcome), ['failed-review', 'failed-review']);
   assert.equal(calls(bins.gh, 'gh').some((a) => a[1] === 'create'), false);
   assert.deepEqual(autocleanBranches(repo), []);
   assert.deepEqual(worktreesLeft(), []);
+});
+
+test('two repos with the same folder name keep their own state and their own log', async () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'same-name-'));
+  const [first, second] = ['one', 'two'].map((side) => {
+    fs.mkdirSync(path.join(parent, side));
+    const repo = path.join(parent, side, 'app');
+    fs.renameSync(tempRepo(files()), repo);
+    return repo;
+  });
+  onPath({ entries: [ENTRIES[0]], script: { cleaner: [{ output: { action: 'skipped', reason: 'called by name' }, cost: 0.1 }] } });
+  const skipped = await runRepo(first, { date: DATE });
+  assert.deepEqual(skipped.recorded.map((r) => r.outcome), ['skipped']);
+  // The second repo has the same file with the same content, so only the state file tells them apart.
+  onPath({ entries: [ENTRIES[0]], script: { cleaner: [removeOne] } });
+  const removed = await runRepo(second, { date: DATE });
+  assert.equal(removed.status, 'branch', removed.reason);
+  assert.deepEqual(removed.kept.map((k) => k.candidate.key), [KEY_ONE]);
+  const logs = fs.readdirSync(path.join(home, 'runs', DATE)).filter((name) => name.endsWith('.log'));
+  assert.equal(logs.length, 2);
+});
+
+test('a repo path that cannot be followed ends the run in error, not in a rejection', async () => {
+  const loop = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'loop-')), 'app');
+  fs.symlinkSync(loop, loop);
+  const res = await runRepo(loop, { date: DATE });
+  assert.equal(res.status, 'error');
 });
 
 test('a reviewer call that fails abandons the run and records nothing for the commits that passed', async () => {
@@ -202,8 +230,18 @@ test('a reviewer call that fails abandons the run and records nothing for the co
   const res = await runRepo(repo, { date: DATE });
   assert.equal(res.status, 'abandoned');
   assert.match(res.reason, /^a reviewer call failed: the reviewer checking that behaviour stays the same: .*over budget/);
-  assert.deepEqual(loadState(path.basename(repo)).recorded, {});
+  assert.deepEqual(loadState(repo).recorded, {});
   assert.deepEqual(autocleanBranches(repo), []);
+});
+
+test('a reviewer call that breaks off once does not cost the run its pull request', async () => {
+  const repo = tempRepo(files(), { remote: true });
+  const bins = onPath({ review: { outageRole: 'stays-on-list' } });
+  const res = await runRepo(repo, { date: DATE });
+  assert.equal(res.status, 'pr', res.reason);
+  assert.deepEqual(res.kept.map((k) => k.candidate.key), [KEY_ONE, KEY_TWO]);
+  assert.equal(calls(bins.claude, 'claude').filter((c) => c.role === 'stays-on-list').length, 2);
+  assert.match(fs.readFileSync(logFile(DATE, repo), 'utf8'), /the reviewer checking that it stays on its own item.*Overloaded.*again/);
 });
 
 test('an API outage records no candidate, so the next run tries them all again', async () => {
@@ -213,7 +251,7 @@ test('an API outage records no candidate, so the next run tries them all again',
   const outage = await runRepo(repo, { date: DATE });
   assert.equal(outage.status, 'abandoned');
   assert.deepEqual(outage.recorded.map((r) => [r.candidate.key, r.outcome]), [[KEY_ONE, 'dropped'], [KEY_TWO, 'dropped']]);
-  assert.deepEqual(loadState(path.basename(repo)).recorded, {});
+  assert.deepEqual(loadState(repo).recorded, {});
   onPath();
   const next = await runRepo(repo, { date: DATE });
   assert.equal(next.status, 'pr');
@@ -239,7 +277,7 @@ test('a reviewer that commits on the branch abandons the run, and nothing unrevi
   assert.equal(git(repo, 'ls-remote', '--heads', 'origin', 'autoclean/*'), '');
   assert.equal(calls(bins.gh, 'gh').some((a) => a[1] === 'create'), false);
   assert.deepEqual(autocleanBranches(repo), []);
-  assert.deepEqual(loadState(path.basename(repo)).recorded, {});
+  assert.deepEqual(loadState(repo).recorded, {});
 });
 
 test('a reviewer that leaves a new file in the worktree abandons the run', async () => {
@@ -256,7 +294,7 @@ test('new ignored files from the reviewers are deleted and the run goes on', asy
   onPath({ review: { reviewerRun: 'mkdir -p __pycache__ && touch __pycache__/app.pyc' } });
   const res = await runRepo(repo, { date: DATE });
   assert.equal(res.status, 'branch', res.reason);
-  const log = fs.readFileSync(path.join(home, 'runs', DATE, `${path.basename(repo)}.log`), 'utf8');
+  const log = fs.readFileSync(logFile(DATE, repo), 'utf8');
   assert.match(log, /reviewers: reverted __pycache__\//);
 });
 
@@ -277,9 +315,9 @@ test('a commit a reviewer gives no verdict for is left out of the pull request b
   const res = await runRepo(repo, { date: DATE });
   assert.equal(res.status, 'pr', res.reason);
   assert.deepEqual(res.kept.map((k) => k.candidate.key), [KEY_TWO]);
-  assert.deepEqual(loadState(path.basename(repo)).recorded, {});
+  assert.deepEqual(loadState(repo).recorded, {});
   assert.deepEqual(res.recorded.map((r) => [r.candidate.key, r.outcome, r.reason]), [[KEY_ONE, 'dropped', 'no verdict from the reviewer checking that it leaves nothing behind']]);
-  const log = fs.readFileSync(path.join(home, 'runs', DATE, `${path.basename(repo)}.log`), 'utf8');
+  const log = fs.readFileSync(logFile(DATE, repo), 'utf8');
   assert.match(log, /Remove old_one: dropped \(no verdict from the reviewer checking that it leaves nothing behind\)/);
   const create = calls(bins.gh, 'gh').find((a) => a[0] === 'pr' && a[1] === 'create');
   assert.ok(create);
@@ -290,7 +328,7 @@ test('a commit failed by one reviewer and left out by another is recorded failed
   onPath({ review: { failKeys: [KEY_ONE], omitKeys: [KEY_ONE], omitRole: 'no-leftovers' } });
   const res = await runRepo(repo, { date: DATE });
   assert.equal(res.status, 'pr', res.reason);
-  const entry = loadState(path.basename(repo)).recorded[KEY_ONE];
+  const entry = loadState(repo).recorded[KEY_ONE];
   assert.equal(entry.outcome, 'failed-review');
   assert.match(entry.reason, /the reviewer checking that it leaves nothing behind gave no verdict/);
   assert.match(entry.reason, /the reviewer checking that it only deletes said "removed too much"/);
@@ -354,7 +392,7 @@ test('the config comes from the base, not from the owner\'s checkout', async () 
   onPath();
   const res = await runRepo(repo, { date: DATE });
   assert.equal(res.status, 'pr', res.reason);
-  const log = fs.readFileSync(path.join(home, 'runs', DATE, `${path.basename(repo)}.log`), 'utf8');
+  const log = fs.readFileSync(logFile(DATE, repo), 'utf8');
   assert.match(log, /The \.claude\/autoclean\.json in .* differs from the one on origin\/main; this run uses the one on origin\/main/);
 });
 
@@ -406,7 +444,7 @@ test('sweep starts no further repo once what is left of its cap is less than a r
   assert.deepEqual(notStarted, { why: "the sweep's budget was used up", repos: ['e-second'] });
   // In the worktree to select, before the first removal, and after it.
   assert.equal(calls(bins.uvx, 'uvx').length, 3);
-  assert.equal(fs.existsSync(path.join(home, 'runs', DATE, 'e-second.log')), false);
+  assert.equal(fs.existsSync(logFile(DATE, path.join(folder, 'e-second'))), false);
 });
 
 test('sweep gives each repo what is left of the sweep cap when that is less than the repo cap', async () => {
@@ -418,7 +456,7 @@ test('sweep gives each repo what is left of the sweep cap when that is less than
   assert.ok(Math.abs(results[0].spentUsd - 0.7) < 1e-9, String(results[0].spentUsd));
   // e-second gets the $3.80 left: room for one $0.75 cleaner call above the $3.00 reserve, not two.
   assert.equal(results[1].kept.length, 1);
-  const log = fs.readFileSync(path.join(home, 'runs', DATE, 'e-second.log'), 'utf8');
+  const log = fs.readFileSync(logFile(DATE, path.join(folder, 'e-second')), 'utf8');
   assert.match(log, /Stopping: \$0\.20 spent of \$3\.80/);
 });
 
@@ -476,7 +514,7 @@ test('the worktree and branch of a run that was killed are removed before the ne
   assert.equal(fs.existsSync(left), false);
   assert.deepEqual(autocleanBranches(repo), [res.branch]);
   assert.equal(fs.existsSync(lock), false);
-  const log = fs.readFileSync(path.join(home, 'runs', DATE, `${path.basename(repo)}.log`), 'utf8');
+  const log = fs.readFileSync(logFile(DATE, repo), 'utf8');
   assert.match(log, /Cleaning up the worktree .* and the branch autoclean\/2026-12-11, left by an earlier run that did not finish: removed its worktree, deleted its branch/);
 });
 
@@ -491,7 +529,7 @@ test('a delivered branch named in a dead run\'s lock is kept, only its worktree 
   await runRepo(repo, { date: DATE });
   assert.equal(fs.existsSync(left), false);
   assert.ok(autocleanBranches(repo).includes('autoclean/2026-12-11'));
-  const log = fs.readFileSync(path.join(home, 'runs', DATE, `${path.basename(repo)}.log`), 'utf8');
+  const log = fs.readFileSync(logFile(DATE, repo), 'utf8');
   assert.match(log, /: removed its worktree, kept its branch, which that run had delivered/);
 });
 
@@ -508,7 +546,7 @@ test('a dead run\'s lock that names a folder outside autoclean\'s worktrees is l
   assert.equal(res.status, 'branch', res.reason);
   assert.equal(fs.existsSync(outside), true);
   assert.ok(autocleanBranches(repo).includes('autoclean/2026-12-11'));
-  const log = fs.readFileSync(path.join(home, 'runs', DATE, `${path.basename(repo)}.log`), 'utf8');
+  const log = fs.readFileSync(logFile(DATE, repo), 'utf8');
   assert.match(log, /Left alone the worktree .* and the branch autoclean\/2026-12-11, left by an earlier run that did not finish, since the folder is not inside autoclean's worktree folder/);
 });
 
@@ -523,7 +561,7 @@ test('a dead run\'s lock that names a branch outside autoclean/ is left alone an
   await runRepo(repo, { date: DATE });
   assert.equal(fs.existsSync(left), true);
   assert.match(git(repo, 'branch', '--list', 'feature/mine'), /feature\/mine/);
-  const log = fs.readFileSync(path.join(home, 'runs', DATE, `${path.basename(repo)}.log`), 'utf8');
+  const log = fs.readFileSync(logFile(DATE, repo), 'utf8');
   assert.match(log, /Left alone the worktree .* and the branch feature\/mine, .*since the branch is not an autoclean branch/);
 });
 

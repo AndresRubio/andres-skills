@@ -50,7 +50,7 @@ async function findAndSelect(dir, config, state, hash) {
 // and state is checked against HEAD.
 export async function findCandidates(repoDir) {
   const dir = path.resolve(repoDir);
-  return findAndSelect(dir, loadConfig(dir), loadState(repoName(dir)), hashAt(dir, 'HEAD'));
+  return findAndSelect(dir, loadConfig(dir), loadState(dir), hashAt(dir, 'HEAD'));
 }
 
 // The repo config file as text, or null when there is none.
@@ -111,7 +111,7 @@ function cleanLeftover(dir, leftover, log) {
 export async function runRepo(repoDir, { date, budgetUsd = REPO_BUDGET_USD } = {}) {
   const dir = path.resolve(repoDir);
   const repo = repoName(dir);
-  const log = (line) => logLine(date, repo, line);
+  const log = (line) => logLine(date, dir, line);
   const budget = { spent: 0, limit: budgetUsd };
   const run = { state: null, worktree: null, delivered: false, recorded: [], fresh: [], lock: null };
 
@@ -138,7 +138,7 @@ export async function runRepo(repoDir, { date, budgetUsd = REPO_BUDGET_USD } = {
   }
   if (run.state) {
     try {
-      saveState(repo, run.state);
+      saveState(dir, run.state);
     } catch (err) {
       log(`Could not save the state: ${err.message}`);
     }
@@ -152,7 +152,7 @@ export async function runRepo(repoDir, { date, budgetUsd = REPO_BUDGET_USD } = {
 
 async function steps({ dir, date, budget, log, run }) {
   log(`Run on ${dir}`);
-  run.state = loadState(repoName(dir));
+  run.state = loadState(dir);
   const base = defaultBase(dir);
   // Everything from here on uses the base commit, not its name: a fetch in the background can
   // move origin/main while the run works.
@@ -250,7 +250,7 @@ async function steps({ dir, date, budget, log, run }) {
   const reviewedStatus = statusLines(wt);
   const untracked = untrackedNow(wt);
   const owner = snapshot(dir, { skipRefs: [`refs/heads/${run.worktree.branch}`] });
-  const review = await reviewCommits({ dir: wt, commits: loop.commits, budget });
+  const review = await reviewCommits({ dir: wt, commits: loop.commits, budget, log });
   const changed = compare(dir, owner);
   if (changed) throw new Error(`the repo at ${dir} changed while the reviewer calls ran: ${changed}`);
   if (head(wt) !== reviewedHead || statusLines(wt) !== reviewedStatus) return { status: 'abandoned', reason: 'a reviewer changed the branch or the worktree' };

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, test } from 'node:test';
-import { logLine, writeSummary } from '../skills/autoclean/scripts/lib/report.mjs';
+import { logFile, logLine, writeSummary } from '../skills/autoclean/scripts/lib/report.mjs';
 
 beforeEach(() => {
   process.env.AUTOCLEAN_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'autoclean-home-'));
@@ -12,9 +12,11 @@ beforeEach(() => {
 const c = (name) => ({ key: `k:${name}`, name, file: 'a.py' });
 
 test('logLine appends lines to the repo log for the day', () => {
-  logLine('2026-12-18', 'app', 'one');
-  logLine('2026-12-18', 'app', 'two');
-  const file = path.join(process.env.AUTOCLEAN_HOME, 'runs', '2026-12-18', 'app.log');
+  logLine('2026-12-18', '/projects/app', 'one');
+  logLine('2026-12-18', '/projects/app', 'two');
+  const file = logFile('2026-12-18', '/projects/app');
+  assert.equal(path.dirname(file), path.join(process.env.AUTOCLEAN_HOME, 'runs', '2026-12-18'));
+  assert.match(path.basename(file), /^app-[0-9a-f]{8}\.log$/);
   assert.equal(fs.readFileSync(file, 'utf8'), 'one\ntwo\n');
 });
 
