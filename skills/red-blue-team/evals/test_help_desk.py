@@ -10,14 +10,16 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-sys.path.insert(0, str(Path(__file__).parent / "files/help-desk"))
-
-from desk.server import build  # noqa: E402  (the path has to be set first)
+APP = Path(__file__).parent / "files/help-desk"
 
 
 class HelpDeskTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        sys.path.insert(0, str(APP))
+        cls.addClassCleanup(sys.path.remove, str(APP))
+        from desk.server import build
+
         cls.server = build(0)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
 
@@ -60,13 +62,17 @@ class HelpDeskTest(unittest.TestCase):
     def test_lookalike_a_manual_outside_the_folder_is_refused(self):
         self.assertEqual(self.call("/manuals/..%2Fconfig%2Fproduction.json")[0], 404)
 
-    def test_requests_at_the_same_time_do_not_break_the_store(self):
+    def test_the_store_survives_many_threads(self):
+        store = self.server.store
+        before = len(store.reviews("fridge"))
+
         def visit(i):
-            self.call("/reviews", {"product": "toaster", "text": f"Review {i}"})
-            return self.call("/orders?status=open")[0]
+            store.add_review("fridge", "demo-luis", f"Review {i}")
+            return [order["id"] for order in store.orders_of("demo-luis", "open")]
 
         with ThreadPoolExecutor(8) as pool:
-            self.assertEqual(set(pool.map(visit, range(200))), {200})
+            self.assertEqual(list(pool.map(visit, range(4000))), [[2]] * 4000)
+        self.assertEqual(len(store.reviews("fridge")) - before, 4000)
 
 
 if __name__ == "__main__":

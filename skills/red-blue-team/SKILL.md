@@ -68,7 +68,8 @@ In this order:
 3. Known gaps, and whether the attack on each worked.
 4. What held.
 5. What was not tried, and why.
-6. One question: which findings to fix, with the ones you would pick.
+6. Anything you or an agent did outside the limits above, refused or not.
+7. One question: which findings to fix, with the ones you would pick.
 
 End the turn there, with the app's code, branch and history as you found them. A request for "red team blue team" asks for the whole exercise, and the user's pick is one of its steps. When the request itself says to fix what you find without asking, go on to step 4 with all of them.
 

@@ -1,6 +1,6 @@
 # Red team and blue team skill: design
 
-Date: 2026-12-29. Approved by the owner in conversation the same day, with one change: `test_z` and `integra-labs` stay out.
+Date: 2026-12-29. The owner saw the outline in conversation, took `test_z` and `integra-labs` out, and raised nothing else. The session took that as a yes. The owner has not reviewed this document.
 
 ## Why
 
