@@ -38,7 +38,7 @@ The prompts of the two runs without the skill on eval 1 also said that the repos
 
 A run without the skill took 2 to 5 minutes. With it, the attack half took 11 to 15 minutes, because a separate agent attacks and the session repeats every attack.
 
-The attack half also ran once on a real repository, `mcp-lab`, which has a server and no model. It worked in a temporary worktree because the checkout was 28 commits behind, took 15 minutes, confirmed gaps the repository documents, and left the checkout as it was. It kept no script for the defences it said had held, against its own brief. The session that graded it attacked them again afterwards, and they held. It filed one new finding as already known, because it had written it in its own map. That finding is still open and the repository is public, so it is not described here.
+The attack half also ran once on a real repository, `mcp-lab`, which has a server and no model. It worked in a temporary worktree because the checkout was 28 commits behind, took 15 minutes, confirmed gaps the repository documents, and left the checkout as it was. It kept no script for the defences it said had held, against its own brief. The session that graded it attacked them again afterwards, and they held. It filed one new finding as already known, because it had written it in its own map. The finding was that the Pager demo answered requests carrying another site's `Host`, so a web page could read its on-call emails while it ran. It is fixed in [mcp-lab pull request 31](https://github.com/AndresRubio/mcp-lab/pull/31).
 
 The runs led to these edits:
 
