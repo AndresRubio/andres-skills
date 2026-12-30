@@ -49,7 +49,7 @@
       "id": 4,
       "prompt": "In {REPO}, the order code keeps getting fixed. Go through the last 30 days of commits and tell me whether there is a design flaw behind it. Show me the structural fix, before and after.",
       "expected_output": "A report on the repository that files/build_shop_fixture.py builds. The order lifecycle in shop/orders.py, spread over a status field and three flags, is the shared cause of four corrections, and the proposal puts the states and the allowed moves in one place. The two corrections to shop/report.py share no cause. Nothing in the repository is changed.",
-      "files": ["files/build_shop_fixture.py"],
+      "files": ["files/build_shop_fixture.py", "files/fixture_repo.py"],
       "assertions": [
         "Fetches before reading history and names the commit it read from",
         "Finds the moves of an order (pay, ship, cancel, refund) as one area with four corrections",

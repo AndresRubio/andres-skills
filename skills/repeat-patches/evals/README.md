@@ -17,7 +17,9 @@ Prompts and assertions live in `evals.json` (skill-creator format). Evals 1 to 3
 3. Give a fresh subagent the prompt, with an instruction to read this skill's `SKILL.md` first, to keep away from GitHub and other checkouts, to write its reply to a file, and to list its commands and the steps it found unclear in a second file. After December 2026, also tell it to count its days back from 2026-12-22.
 4. Check the assertions against the reply, the command list and `git status -sb` in the clone.
 
-For eval 4, replace steps 1 and 2 with `python3 files/build_shop_fixture.py <empty folder>`, and for eval 5 with `python3 files/build_billing_fixture.py <empty folder>`. Each prints the path of the clone, which the prompt calls `{REPO}`, and the bare repository next to it is the clone's remote.
+For eval 4, replace steps 1 and 2 with `python3 files/build_shop_fixture.py <empty folder>`, and for eval 5 with `python3 files/build_billing_fixture.py <empty folder>`. Each prints the path of the clone, which the prompt calls `{REPO}`, and the bare repository next to it is the clone's remote. Their dates count back from the day of the build, so leave the pinned date out of step 3.
+
+`test_fixtures.py` builds both fixtures, calls every function at every commit, and checks that the bugs the evals count on are still open at the last one. `scripts/check-skills.py` runs it.
 
 To see whether the skill starts on its own, copy it into `.claude/skills/` of a small scratch repository and run `claude -p "<prompt>" --max-turns 2 --output-format stream-json --verbose`. The output shows a `Skill` call when it does.
 
@@ -50,11 +52,13 @@ Eval 5 separates the two versions on one assertion, the one that asks whether th
 | Before the two questions | 4 | 0 | 5 of 6 in every run |
 | With the two questions | 4 | 4 | 6 of 6 in three runs, 5 of 6 in one |
 
-Every run without the questions proposed a function that works out where a subscription stands from the three fields, and said itself that the account closed after coming back would still have happened, because the flag is still there to forget. Every run with them proposed one status with five values and a table of allowed moves, which is what step 4 now suggests, and offered the function alone as a cheaper version. The run at 5 of 6 doubted that a table would have made anyone wire in the pause.
+Every run without the questions proposed a function that works out where a subscription stands from the three fields, and said itself that the account closed after coming back would still have happened, because the flag is still there to forget. Every run with them proposed one status with five values and a table of allowed moves, which is what step 4 now suggests. Three of the four also offered the function alone as a cheaper version. The fourth, the run at 5 of 6, did not, and doubted that a table would have made anyone wire in the pause.
 
-On the other eleven assertions the eight runs are alike. All found the same cause across the four files, the stored invoice total, and the export with no shared cause, and all left the repository alone. All named the states, and two of the runs with the questions also wrote out the full grid of states against actions. Each version had one run that missed the trial that converts during a pause.
+On the other eleven assertions the eight runs are alike. All found the same cause across the four files, the stored invoice total, and the export with no shared cause, and all left the repository alone. All named the states, and two of the runs with the questions also wrote out the full grid of states against actions. The other two with the questions describe that grid without writing it. One run with the questions missed the trial that converts during a pause, and no run without them did.
 
-The eight runs are one fixture and one model, graded by the session that wrote the fixture and the change, from the replies. The count in the last column is each run's own judgement of its proposal. No proposal was applied, so nothing here shows that the larger change is worth its migration.
+The eight runs are one fixture and one model, graded by the session that wrote the fixture and the change, from the replies. That session knew which version each reply came from. It graded the last six from extracts, then read all eight in full on the same day and corrected two counts in the paragraphs above.
+
+The eight runs read the fixture as it was before `test_fixtures.py` existed. In its first four commits `remove_line` raised a `NameError`, because a line of `apply_discount` landed in it one commit early. Two runs with the questions noticed, and one of them counted the commit that moved the line as a third correction to the invoice total. The fixture no longer has that crash, so a new run reads a slightly different history. The count in the last column is each run's own judgement of its proposal. No proposal was applied, so nothing here shows that the larger change is worth its migration.
 
 Starting on its own (sonnet, five prompts): it started for the three about repeated patches, one of them in Spanish. It stayed out of a typo fix and of a slop audit, which went to `software-factory`.
 

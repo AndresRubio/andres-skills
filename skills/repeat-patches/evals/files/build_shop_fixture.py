@@ -79,16 +79,20 @@ HISTORY = [
 ]
 
 
+def commits():
+    result = []
+    for number, (days, subject, guards, exact_total, day_first) in enumerate(HISTORY):
+        files = {"shop/orders.py": orders_source(guards)}
+        if number:  # the report arrives with the second commit
+            files["shop/report.py"] = report_source(exact_total, day_first)
+        result.append((days, subject, files))
+    return result
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    commits = []
-    for days, subject, guards, exact_total, day_first in HISTORY:
-        files = {"shop/orders.py": orders_source(guards)}
-        if days <= 23:
-            files["shop/report.py"] = report_source(exact_total, day_first)
-        commits.append((days, subject, files))
-    print(build(sys.argv[1], "shop", commits))
+    print(build(sys.argv[1], "shop", commits()))
 
 
 if __name__ == "__main__":

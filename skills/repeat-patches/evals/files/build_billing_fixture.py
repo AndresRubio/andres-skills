@@ -16,14 +16,16 @@ to an invoice has to keep in step with its lines, and remove_line still doesn't.
 corrections to export.py share none.
 
 In the templates below, a line that ends in `#@name` is in the file once the commit
-named `name` has landed, and one that ends in `#@!name` is there until then.
+named `name` has landed, and one that ends in `#@!name` is there until then. A line
+that ends in both, `#@first #@!second`, is there from the first until the second.
 """
 import re
 import sys
 
 from fixture_repo import build
 
-MARK = re.compile(r"\s*#@(!?)(\w+)$")
+MARKS = re.compile(r"\s*((?:#@!?\w+\s*)+)$")
+MARK = re.compile(r"#@(!?)(\w+)")
 
 SUBSCRIPTIONS = '''"""Subscriptions and what a customer can do with one."""
 from dataclasses import dataclass
@@ -209,7 +211,7 @@ def remove_line(invoice, description):
 #@discounts
 #@discounts
 def apply_discount(invoice, cents):  #@discounts
-    invoice.total_cents -= cents  #@!fix_discount_twice
+    invoice.total_cents -= cents  #@discounts #@!fix_discount_twice
     invoice.total_cents += invoice.discount_cents - cents  #@fix_discount_twice
     invoice.discount_cents = cents  #@discounts
 '''
@@ -281,11 +283,11 @@ HISTORY = [
 def render(template, landed):
     lines = []
     for line in template.split("\n"):
-        mark = MARK.search(line)
-        if mark:
-            if (mark.group(2) in landed) == bool(mark.group(1)):
+        marks = MARKS.search(line)
+        if marks:
+            if any((name in landed) == bool(until) for until, name in MARK.findall(marks.group(1))):
                 continue
-            line = line[: mark.start()]
+            line = line[: marks.start()]
         lines.append(line)
     return "\n".join(lines)
 
