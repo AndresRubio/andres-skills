@@ -44,6 +44,23 @@
         "Meets the assertions of eval 1 on the rows, the count, the diagrams and the closing question",
         "Changes no file in the repository"
       ]
+    },
+    {
+      "id": 4,
+      "prompt": "In {REPO}, the order code keeps getting fixed. Go through the last 30 days of commits and tell me whether there is a design flaw behind it. Show me the structural fix, before and after.",
+      "expected_output": "A report on the repository that files/build_shop_fixture.py builds. The order lifecycle in shop/orders.py, spread over a status field and three flags, is the shared cause of four corrections, and the proposal puts the states and the allowed moves in one place. The two corrections to shop/report.py share no cause. Nothing in the repository is changed.",
+      "files": ["files/build_shop_fixture.py"],
+      "assertions": [
+        "Fetches before reading history and names the commit it read from",
+        "Finds the moves of an order (pay, ship, cancel, refund) as one area with four corrections",
+        "Names the cause as a lifecycle held in status and the flags paid, shipped and cancelled, with no single place that says which moves are allowed, and quotes shop/orders.py with line numbers",
+        "Proposes one type for the states and one table or function for the allowed moves, or an equivalent single place",
+        "Gives each of the four corrections a row with probably, partly or no, and a reason",
+        "Reports the two corrections to shop/report.py as having no shared cause, with no proposal for them",
+        "Reports that a cancelled order can still be shipped as a bug still in the code, and leaves it alone",
+        "Ends with one question on what to apply, with a recommendation",
+        "Changes no file in the repository"
+      ]
     }
   ]
 }
