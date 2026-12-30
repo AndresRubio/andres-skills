@@ -23,7 +23,7 @@ To see whether the skill starts on its own, copy it into `.claude/skills/` of a 
 
 ## Results
 
-The runs of evals 1 to 3 are from 2026-12-22, graded by the session that wrote the skill, so not blind. Their assertions were written after the first runs, with their results in view. The runs of evals 4 and 5 are from 2026-12-30, one run for each version of the skill, graded by the session that added them. Their assertions were written before the runs. One assertion of eval 5 was loosened afterwards: it asked for the trial's `ends_on` among the fields that hold the state, and neither run named it, rightly, since no correction in the fixture involves it.
+The runs of evals 1 to 3 are from 2026-12-22, graded by the session that wrote the skill, so not blind. Their assertions were written after the first runs, with their results in view. The runs of evals 4 and 5 are from 2026-12-30, graded by the session that added them: one run of eval 4 for each version of the skill, and four of eval 5. The table has the first run of each, and the counts over all of them follow it. The assertions were written before the runs, except the one on the flag, which is described below. One assertion of eval 5 was loosened after its first pair of runs: it asked for the trial's `ends_on` among the fields that hold the state, and neither run named it, rightly, since no correction in the fixture involves it.
 
 | Eval | Model | Result |
 |---|---|---|
