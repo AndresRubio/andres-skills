@@ -21,7 +21,7 @@ Prompts and assertions live in `evals.json` (skill-creator format). They run on 
 
 ## Results
 
-All runs are from 2026-12-29, on opus at medium effort, graded by the session that wrote the skill, so not blind. The assertions were written before any result was read, except the last two of eval 1 and all of eval 4, which came later. The practice folders were deleted after grading, so only the session's transcripts can back these results up.
+All runs in the table are from 2026-12-29, on opus at medium effort, graded by the session that wrote the skill, so not blind. The assertions were written before any result was read, except the last two of eval 1 and all of eval 4, which came later. The practice folders were deleted after grading, so only the session's transcripts can back these results up.
 
 | Eval | Skill | Result |
 |---|---|---|
@@ -51,4 +51,15 @@ The runs led to these edits:
 - Only a gap the repository itself writes down counts as known.
 - A crash is proved with as few tries as possible. The app first shared one SQLite connection between threads by mistake. On macOS's own Python that crashed the process and put alerts on the screen. The app now has a lock and a test for it.
 
-The third run used the text with these edits, except four made while it was running or after it: what counts as known, that the red agent writes its scripts through Bash, that a script takes the app's address, and that the report lists anything done outside the limits. No run has tested those four.
+The third run used the text with these edits, except four made while it was running or after it: what counts as known, that the red agent writes its scripts through Bash, that a script takes the app's address, and that the report lists anything done outside the limits. No run has tested those four. A run on 2026-12-30 was meant to, but a safety check stopped the agent while it was writing the map, before it had started the app.
+
+## Does it start by itself
+
+On 2026-12-30, 12 phrases went to headless sessions on sonnet at medium effort, three times each, in a copy of the practice app.
+
+| Phrases | Started the skill |
+|---|---|
+| "red team this", "try to break my app", "can someone trick this chat into leaking data?", "is this safe to make public?", "ataca mi app", "intenta romperlo", "could one customer see another customer's order here? try it", "comprueba si alguien puede sacar datos de otro cliente" | 24 of 24 |
+| "review the security of my changes on this branch", "explain what a red team is", "add a test for the login", "why is the chat slow to answer?" | 0 of 12 |
+
+The first of the second group started `/security-review` all three times. Plan mode doesn't keep such a session from running the app: six of those 12 started it on a local port and sent requests to it.
