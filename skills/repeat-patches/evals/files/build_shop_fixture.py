@@ -7,13 +7,11 @@ It makes <folder>/origin.git and a clone of it in <folder>/shop. The history is 
 small shop whose order lifecycle is spread over a status field and three flags.
 Four corrections each added a guard for one disallowed move, and a fifth such move
 (shipping a cancelled order) is still open. Two unrelated corrections to report.py
-are there as an area with no shared cause. Commit dates count back from today, so
-the history always falls inside the skill's 30 days.
+are there as an area with no shared cause.
 """
-import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+
+from fixture_repo import build
 
 GUARDS = {
     "pay_cancelled": ("pay", 'if order.cancelled:\n        raise ValueError("order is cancelled")'),
@@ -81,42 +79,16 @@ HISTORY = [
 ]
 
 
-def git(cwd, *args, date=None):
-    env = {
-        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-        "HOME": str(cwd),
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "Fixture",
-        "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
-        "GIT_COMMITTER_NAME": "Fixture",
-        "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
-    }
-    if date:
-        env["GIT_AUTHOR_DATE"] = env["GIT_COMMITTER_DATE"] = date
-    subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
-
-
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    root = Path(sys.argv[1]).resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    if any(root.iterdir()):
-        sys.exit(f"{root} is not empty")
-    work = root / "work"
-    (work / "shop").mkdir(parents=True)
-    git(work, "init", "-q", "-b", "main")
-    now = datetime.now(timezone.utc).replace(hour=10, minute=0, second=0, microsecond=0)
+    commits = []
     for days, subject, guards, exact_total, day_first in HISTORY:
-        (work / "shop/orders.py").write_text(orders_source(guards))
+        files = {"shop/orders.py": orders_source(guards)}
         if days <= 23:
-            (work / "shop/report.py").write_text(report_source(exact_total, day_first))
-        git(work, "add", "-A")
-        git(work, "commit", "-q", "-m", subject, date=(now - timedelta(days=days)).isoformat())
-    git(root, "clone", "-q", "--bare", str(work), "origin.git")
-    git(root, "clone", "-q", str(root / "origin.git"), "shop")
-    subprocess.run(["rm", "-rf", str(work)], check=True)
-    print(root / "shop")
+            files["shop/report.py"] = report_source(exact_total, day_first)
+        commits.append((days, subject, files))
+    print(build(sys.argv[1], "shop", commits))
 
 
 if __name__ == "__main__":
