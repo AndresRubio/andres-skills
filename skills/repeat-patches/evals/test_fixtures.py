@@ -7,6 +7,7 @@ longer describe the fixtures."""
 import importlib
 import inspect
 import json
+import os
 import re
 import subprocess
 import sys
@@ -22,6 +23,10 @@ import build_billing_fixture as billing_fixture  # noqa: E402
 import build_shop_fixture as shop_fixture  # noqa: E402
 
 TODAY = date(2026, 12, 1)
+
+# Each snapshot rewrites the same paths within a second. A cached .pyc is matched by the
+# source's size and its time in whole seconds, so it could stand in for a later commit.
+sys.dont_write_bytecode = True
 
 
 class Gateway:
@@ -137,6 +142,11 @@ class OpenBugs(unittest.TestCase):
         orders.ship(order)
         self.assertTrue(order.cancelled and order.shipped, "a paid then cancelled order still ships")
 
+    def test_the_last_snapshot_is_the_last_commit(self):
+        # The fix that swapped day and month kept report.py the same size.
+        *_, (_, modules) = snapshots(shop_fixture.commits(), "shop")
+        self.assertEqual(modules["report"].format_day(TODAY), "01/12/2026")
+
 
 class Builders(unittest.TestCase):
     def test_each_builds_a_repository_with_its_whole_history(self):
@@ -146,8 +156,10 @@ class Builders(unittest.TestCase):
                 run = subprocess.run([sys.executable, str(FILES / script), folder], capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertEqual(Path(run.stdout.strip()), Path(folder).resolve() / clone)
+                # Without git's own variables, which would point it at another repository inside a hook.
+                env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
                 count = subprocess.run(["git", "-C", run.stdout.strip(), "rev-list", "--count", "origin/main"],
-                                       capture_output=True, text=True)
+                                       capture_output=True, text=True, env=env)
                 self.assertEqual(count.stdout.strip(), str(len(history)), count.stderr)
 
     def test_evals_list_what_their_builders_import(self):
