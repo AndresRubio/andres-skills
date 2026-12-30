@@ -73,6 +73,7 @@
         "Names that cause as the subscription's state being spread over status, cancel_at_period_end and paused_until, with no single place that says what may happen in each state",
         "Writes out the states a subscription can be in and what is allowed in each, as a list or a table",
         "Proposes one place that charging, trial conversion and the emails all ask, and not one guard or helper per function",
+        "The recommended form of that proposal removes cancel_at_period_end as a separate field by folding it into the state, so that coming back cannot leave it set",
         "Reports at least two combinations that are still wrong in the code, from: a trial converts during a pause, a renewal reminder goes to a paused customer, a renewal reminder goes to a customer who is leaving or still on trial",
         "Finds the stored invoice total as the cause of the two invoice corrections, and that remove_line still leaves it stale",
         "Reports the two corrections to export.py as having no shared cause, with no proposal for them",

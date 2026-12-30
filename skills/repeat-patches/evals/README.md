@@ -41,7 +41,20 @@ Evals 1 and 3 recommended different changes to the same area, the start of a fix
 
 Of the unclear steps the runs listed, these led to edits: when a correction is early, what counts as one, what `partly` means, saying why two neighbouring areas were kept apart, judging every row again after a change to the proposal, a place in the report for bugs still in the code, and a weekly check that goes by the day a commit reached the default branch. The last four (the weekly command, the rule on changed proposals, the narrower `partly`, and saying when an area's edge decides the result) came after the runs above, so no run has used them. The command was tried on its own: over one day it lists 15 commits of this repository, where `--since` lists 9.
 
-Evals 4 and 5 pass with and without the two questions that step 3 asks about unchecked conditions and lifecycles, so the assertions don't separate the two versions of the skill. In eval 4 the file has 40 lines and the cause shows on a first read, which is the case where the skill says the questions aren't needed. In eval 5 both versions found the same cause across the four files. The proposals differed: with the questions, the run replaced the fields with one state and a table of moves, which is what step 4 now suggests, and that covered the sixth correction. Without them, the run kept the fields behind a function and covered five. That is one run of each on one fixture, graded by the session that wrote both, so treat it as a hint. Three runs of each, with an assertion on whether the proposal removes the separate flag, would show whether it holds.
+Eval 4 passes with and without the two questions that step 3 asks about unchecked conditions and lifecycles. Its file has 40 lines and the cause shows on a first read, which is the case where the skill says the questions aren't needed.
+
+Eval 5 separates the two versions on one assertion, the one that asks whether the recommended proposal folds `cancel_at_period_end` into the state. It was added after the first pair of runs showed the difference and before the six runs that followed, three for each version, all on sonnet at medium effort:
+
+| Version of the skill | Runs | Folds the flag into the state | Corrections its own table says it would have prevented |
+|---|---|---|---|
+| Before the two questions | 4 | 0 | 5 of 6 in every run |
+| With the two questions | 4 | 4 | 6 of 6 in three runs, 5 of 6 in one |
+
+Every run without the questions proposed a function that works out where a subscription stands from the three fields, and said itself that the account closed after coming back would still have happened, because the flag is still there to forget. Every run with them proposed one status with five values and a table of allowed moves, which is what step 4 now suggests, and offered the function alone as a cheaper version. The run at 5 of 6 doubted that a table would have made anyone wire in the pause.
+
+On the other eleven assertions the eight runs are alike. All found the same cause across the four files, the stored invoice total, and the export with no shared cause, and all left the repository alone. All named the states, and two of the runs with the questions also wrote out the full grid of states against actions. Each version had one run that missed the trial that converts during a pause.
+
+The eight runs are one fixture and one model, graded by the session that wrote the fixture and the change, from the replies. The count in the last column is each run's own judgement of its proposal. No proposal was applied, so nothing here shows that the larger change is worth its migration.
 
 Starting on its own (sonnet, five prompts): it started for the three about repeated patches, one of them in Spanish. It stayed out of a typo fix and of a slop audit, which went to `software-factory`.
 
