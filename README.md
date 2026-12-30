@@ -101,3 +101,13 @@ Claude Code picks up skills in `~/.claude/skills/` automatically.
 ## Evals
 
 Each skill keeps its eval prompts and fixtures in `evals/`. See [`skills/five-dysfunctions/evals/README.md`](skills/five-dysfunctions/evals/README.md).
+
+## Licence
+
+[MIT](LICENSE). Some parts are adapted from other people's MIT-licensed work and are credited where they live:
+
+| Part | Adapted from |
+|---|---|
+| [`create-verification-skill`](skills/create-verification-skill/LICENSE) and [`maintain-verification-skill`](skills/maintain-verification-skill/LICENSE) | [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan |
+| [The `humanizer` plugin's skill](plugins/humanizer/skills/humanizer/LICENSE) | [blader/humanizer](https://github.com/blader/humanizer) by Siqi Chen |
+| [`issue-pipeline`'s spec template, and its review and splitting approach](plugins/issue-pipeline/README.md) | [mattpocock/skills](https://github.com/mattpocock/skills) by Matt Pocock |
