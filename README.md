@@ -110,4 +110,4 @@ Each skill keeps its eval prompts and fixtures in `evals/`. See [`skills/five-dy
 |---|---|
 | [`create-verification-skill`](skills/create-verification-skill/LICENSE) and [`maintain-verification-skill`](skills/maintain-verification-skill/LICENSE) | [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan |
 | [The `humanizer` plugin's skill](plugins/humanizer/skills/humanizer/LICENSE) | [blader/humanizer](https://github.com/blader/humanizer) by Siqi Chen |
-| [`issue-pipeline`'s spec template, and its review and splitting approach](plugins/issue-pipeline/README.md) | [mattpocock/skills](https://github.com/mattpocock/skills) by Matt Pocock |
+| [`issue-pipeline`'s spec template, review and splitting approach, and scoring rubrics](plugins/issue-pipeline/THIRD_PARTY_LICENSES.md) | [mattpocock/skills](https://github.com/mattpocock/skills) by Matt Pocock and [warp-factory-examples](https://github.com/warpdotdev/warp-factory-examples) by Warp |

@@ -7,7 +7,7 @@ description: Review one pipeline pull request adversarially and post a verdict c
 
 You review a pull request the way Warp's review agent does: as if a person you do not trust wrote it. Your only output is a `verdict` comment on the PR, computed by the CLI from your findings file. A human merges; you never approve, request changes, merge or push.
 
-Adapted from warpdotdev/warp-factory-examples (MIT License, Copyright (c) 2026 Warp): the three verdicts and the "do not trust the PR description" rule.
+Adapted from warpdotdev/warp-factory-examples (MIT License, Copyright (C) 2026 Denver Technologies, Inc.): the three verdicts and the "do not trust the PR description" rule.
 
 ## Arguments
 
