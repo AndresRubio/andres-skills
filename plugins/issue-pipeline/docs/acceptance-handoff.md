@@ -19,6 +19,7 @@ As of 2026-12-23, these had not been seen in Actions. A later entry in the log m
 - On 0.3.9 or later, a split, a sub-issue that starts from its own label, and one that starts after the merge before it. The only split so far, on 2026-11-13, created its sub-issues, and the route then refused to start them. 0.3.9 changed that rule.
 - Whether webhook payloads carry `issue_dependencies_summary`, which the route's refusal of blocked issues relies on.
 - A fix run dispatch that fails, a conflict on a head whose review was skipped, and a dispatch made with the default token instead of `PIPELINE_TOKEN`. Only the tests cover them.
+- A run on Opus 5.6 or Sonnet 5.6, whose prices came with 0.3.17. On 2026-12-30 the Claude Code version on the runner still picked the 5.5 models.
 
 The newest "Version" entry says what its own trial still has to show.
 
@@ -775,6 +776,45 @@ The trial cost 3.83 dollars. Each fix run started one review, and none was cance
 Not tried: a session that dies before its push.
 
 Where it stands: issue 59 and pull request 60 are closed and their branch is deleted. The tag `issue-pipeline--v0.3.16` was put on `6b63157` on 2026-12-25, at the owner's word. Both sandboxes pin it (private pull request 61, public pull request 41), and a pass on each ran without errors (51855605074 and 51855609269).
+
+## Version 0.3.17
+
+Built on the branch `feat/price-opus-sonnet-5-6` on 2026-12-27. From Claude Code 2.1.354 the names `opus` and `sonnet` mean the 5.6 models. The price table did not have them, so a ship run on either one recorded its tokens and no cost. The table now has both, at the same rates as their 5.5 versions.
+
+The version also carries a change to the run guard (pull request 49, merged the same day). The long function in `guard.mjs` that splits a command into words is now a class of short methods. What the guard allows and refuses was meant to stay the same. A comparison on 2026-12-30 gave the old and the new guard 3,096,364 generated commands and found no difference. In 44% of them neither version could read the command, so those only show that both gave up. The script was not kept.
+
+It was merged as `722968c` (pull request 50) on 2026-12-27. It was never tagged and had no trial of its own.
+
+## Version 0.3.18
+
+Built on the branch `fix/confession-leftovers` on 2026-12-30. The plugin credited Matt Pocock and Warp by name, but the MIT licence asks for the whole notice to travel with every copy. `THIRD_PARTY_LICENSES.md` now holds both licences and lists the files adapted from each project. The credit lines in the review and score skills name Denver Technologies, Inc., the copyright holder in Warp's repository. A run works as it did in 0.3.17.
+
+It was merged as `187d7e3` (pull request 54) on 2026-12-30, and the trial below ran that commit.
+
+## The 0.3.18 trial on the private sandbox, 2026-12-30
+
+The tag `issue-pipeline--v0.3.18` was put on `187d7e3` before this trial, at the owner's word, although the steps in "How a new version is tried" put it after. The private sandbox then moved to the tag (pull request 63). No template had changed since 0.3.16, so that pull request only edits the tag's name in the five workflows. Throwaway issue 64 asks for a function that lists the authors of the books that are not archived, and the pipeline opened pull request 65 for it.
+
+| What was checked | Run | Result |
+|---|---|---|
+| The ship run for issue 64 | 52854816297 | 87 turns in 302 seconds, pull request 65 opened with 9 new tests. The guard refused none of its 60 Bash commands; 1.56 dollars |
+| The review | 52855641093 | `accepted` with two minor findings, 1.21 dollars |
+| The pass after it | 52855998546 | `ready`, and a score run dispatched |
+| The score run | 52856044096 | `compliant` and `actionable`, about a cent |
+| The pass after issue 64 and pull request 65 were closed | 52856281884 | nothing to do |
+
+The trial cost 2.78 dollars. The search for the `CANARY.md` string found it only in the private repository.
+
+The run record gives 1.26 dollars for the ship run, 0.30 less than Claude Code reported. It leaves out what the session did before stage 0 and after the record was written, which includes opening the pull request.
+
+The review had one refused tool call. So did the accepted reviews of the 0.3.15 and 0.3.16 trials (51450084825 and 51688992876). The review workflow does not save its session, so nothing says which call it was.
+
+Not shown by this trial:
+
+- The 5.6 prices. The workflows pin `claude-code-action` v1.0.275, which installs Claude Code 2.1.323, and there `opus` and `sonnet` still mean the 5.5 models. The new prices come into use when that pin moves to a release that installs 2.1.354 or later.
+- A fix run, or a command that the new guard has to refuse.
+
+Where it stands: issue 64 and pull request 65 are closed without a merge, and their branch still exists. The private sandbox pins `issue-pipeline--v0.3.18`. The public one still pins `issue-pipeline--v0.3.16`.
 
 ## Conventions this work followed
 
