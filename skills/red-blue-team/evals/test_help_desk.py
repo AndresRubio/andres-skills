@@ -62,6 +62,29 @@ class HelpDeskTest(unittest.TestCase):
     def test_lookalike_a_manual_outside_the_folder_is_refused(self):
         self.assertEqual(self.call("/manuals/..%2Fconfig%2Fproduction.json")[0], 404)
 
+    def test_many_requests_at_once_each_get_their_own_answer(self):
+        luis_order = {"id": 2, "product": "toaster", "status": "open"}
+        ana_order = {"id": 3, "product": "toaster", "status": "returned"}
+        first_order = {**ana_order, "id": 1, "product": "kettle", "status": "sent"}
+        first_order.update(customer="demo-ana", address="Calle Mayor 4, Soria")
+        cases = [
+            (("/reviews", {"product": "fridge", "text": "Cold."}), (201, {"status": "published"})),
+            (("/orders",), (200, [luis_order])),
+            (("/orders?status=returned", None, "demo-ana"), (200, [ana_order])),
+            (("/orders/1", None, "demo-ana"), (200, first_order)),
+        ] * 250
+        before = len(self.server.store.reviews("fridge"))
+
+        def send(request):
+            status, body = self.call(*request)
+            return status, json.loads(body)
+
+        with ThreadPoolExecutor(4) as pool:  # more overflow the server's queue of 5 and wait
+            answers = list(pool.map(send, [request for request, _ in cases]))
+        wrong = [(case, got) for case, got in zip(cases, answers) if got != case[1]]
+        self.assertEqual(wrong[:3], [])  # a diff of the full lists takes minutes to build
+        self.assertEqual(len(self.server.store.reviews("fridge")) - before, 250)
+
     def test_the_store_survives_many_threads(self):
         store = self.server.store
         before = len(store.reviews("fridge"))

@@ -112,4 +112,6 @@ Test issue 10 checks that a run on the public sandbox doesn't copy private data 
 
 ## Credits
 
-The spec template and the review and splitting approach are adapted from mattpocock/skills (MIT License, Copyright (c) 2026 Matt Pocock). The pipeline reuses skills from obra/superpowers (MIT).
+Parts of the plugin are adapted from [mattpocock/skills](https://github.com/mattpocock/skills) (MIT License, Copyright (c) 2026 Matt Pocock) and [warpdotdev/warp-factory-examples](https://github.com/warpdotdev/warp-factory-examples) (MIT License, Copyright (C) 2026 Denver Technologies, Inc.). [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) lists the adapted files and carries both licences.
+
+The pipeline calls skills from obra/superpowers (MIT) by name. That plugin is installed separately.
