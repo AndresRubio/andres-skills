@@ -19,7 +19,7 @@ As of 2026-12-23, these had not been seen in Actions. A later entry in the log m
 - On 0.3.9 or later, a split, a sub-issue that starts from its own label, and one that starts after the merge before it. The only split so far, on 2026-11-13, created its sub-issues, and the route then refused to start them. 0.3.9 changed that rule.
 - Whether webhook payloads carry `issue_dependencies_summary`, which the route's refusal of blocked issues relies on.
 - A fix run dispatch that fails, a conflict on a head whose review was skipped, and a dispatch made with the default token instead of `PIPELINE_TOKEN`. Only the tests cover them.
-- A run on Opus 5.6 or Sonnet 5.6, whose prices came with 0.3.17. On 2026-12-30 the Claude Code version on the runner still picked the 5.5 models.
+- A run on Opus 5.6 or Sonnet 5.6. Their prices came with 0.3.17, and 0.3.19 is the first version whose workflows use them.
 
 The newest "Version" entry says what its own trial still has to show.
 
@@ -815,6 +815,26 @@ Not shown by this trial:
 - A fix run, or a command that the new guard has to refuse.
 
 Where it stands: issue 64 and pull request 65 are closed without a merge, and their branch still exists. The private sandbox pins `issue-pipeline--v0.3.18`. The public one still pins `issue-pipeline--v0.3.16`.
+
+## Version 0.3.19
+
+Built on the branch `feat/claude-code-action-5-6-models` on 2026-12-31, because the owner wants the pipeline on the latest models. The four workflows that start Claude move from `claude-code-action` v1.0.275 to the commit `a1c1ca95b1c7d4bc259239f197fef687e3c00ebf` of 2026-12-24, which installs Claude Code 2.1.358 instead of 2.1.323. From 2.1.354 on, `opus` and `sonnet` mean the 5.6 models. The post-merge review names its model, so that line changes from `claude-opus-5-5` to `claude-opus-5-6`. The review stays on Fable 5.2 and the score run on `haiku`.
+
+No release of the action has that commit. The last one, v1.0.298, installs 2.1.345. The rule from 0.3.8 asked for a full commit with its release beside it. The test still asks for the full commit, and now also accepts one that no release has, named the way `git describe` does: `v1.0.298-24-ga1c1ca95` is 24 commits after v1.0.298. It fails if that name belongs to another commit. The action's repository shows no test run on this commit. When a release installs 2.1.354 or later, the workflows should go back to a release.
+
+The action's code was compared between the two commits by reading it, without running it. Nothing found there should stop a normal run. Pushes keep using the action's token, the session's log stays in the same file, and the permission mode is the same. These things change:
+
+- On a pull request, the action puts the base branch's `AGENTS.md` in place, as it already did with `CLAUDE.md` and `.claude`. The review reads the code in a worktree made from the pull request's head, so only the instructions it loads come from the base.
+- The review stops with "Could not restore Claude's config" when git cannot write those files.
+- Every session gets four deny rules, for the action's own folder, its credential files, its signing key and Mix's home directory. The pipeline uses none of those paths.
+- What a session writes to `GITHUB_OUTPUT` is dropped. Only steps outside the session write to it here.
+
+What its trial has to show:
+
+- A ship run and a review on the new version, with the 5.6 models and their cost in the run record.
+- The number of refused tool calls. Claude Code 2.1.326 began to refuse some Bash commands with very long values when a deny rule may apply, and every session now has deny rules.
+- That a push from the ship run still starts `pipeline-review`.
+- That each session really started. The action skips the session and reports success while the workflow on a branch differs from the one on the default branch.
 
 ## Conventions this work followed
 
