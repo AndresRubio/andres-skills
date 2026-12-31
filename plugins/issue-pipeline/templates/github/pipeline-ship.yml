@@ -95,7 +95,9 @@ jobs:
       - name: Run the pipeline
         # A commit, since the tag v1 moves with every release of the action. To take a newer
         # release, change this line in the four pipeline workflows after a run on a sandbox.
-        uses: anthropics/claude-code-action@4d75e5f390ee76b2e09c1980ecc99ff3a2e088c8 # v1.0.275
+        # This commit is in no release yet. The stages ask for opus and sonnet, which mean the 5.6
+        # models from Claude Code 2.1.354 on, and the last release (v1.0.298) installs 2.1.345.
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf # v1.0.298-24-ga1c1ca95
         env:
           ISSUE_PIPELINE_LANE: github
           # Recorded per run in run.json (amendment D); keep it equal to --effort in claude_args.

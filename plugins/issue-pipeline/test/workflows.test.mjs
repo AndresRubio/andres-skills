@@ -10,8 +10,10 @@ import { find } from './helpers/text.mjs';
 const tpl = (name) => readFileSync(new URL(`../templates/github/${name}`, import.meta.url), 'utf8');
 const rendered = (name) => renderWorkflow(tpl(name), defaultVars());
 
-// The Claude step names the action by commit, with the release it belongs to in a comment.
-const CLAUDE_USES = String.raw`uses: anthropics\/claude-code-action@[0-9a-f]{40} # v\d+\.\d+\.\d+`;
+// The Claude step names the action by commit, with its release in a comment. A commit that no release
+// has yet is named the way `git describe` does: the last release, the commits since then and the start
+// of its own hash, as in v1.0.298-24-ga1c1ca95.
+const CLAUDE_USES = String.raw`uses: anthropics\/claude-code-action@[0-9a-f]{40} # v\d+\.\d+\.\d+(?:-\d+-g[0-9a-f]{8})?`;
 const CLAUDE_WORKFLOWS = ['pipeline-ship.yml', 'pipeline-review.yml', 'pipeline-score.yml', 'pipeline-postmerge.yml'];
 const ALL_WORKFLOWS = [...CLAUDE_WORKFLOWS, 'pipeline-ready.yml'];
 
@@ -22,7 +24,9 @@ test('every Claude step pins the action to one commit, never to a tag that can m
   const refs = CLAUDE_WORKFLOWS.map((name) => {
     const uses = [...rendered(name).matchAll(/^\s+uses: anthropics\/claude-code-action@(.*)$/gm)].map((m) => m[1]);
     assert.equal(uses.length, 1, `${name}: one Claude step`);
-    assert.match(uses[0], /^[0-9a-f]{40} # v\d+\.\d+\.\d+$/, `${name}: a full commit and its release`);
+    const pin = uses[0].match(/^([0-9a-f]{40}) # v\d+\.\d+\.\d+(?:-\d+-g([0-9a-f]{8}))?$/);
+    assert.ok(pin, `${name}: a full commit and its release`);
+    if (pin[2]) assert.equal(pin[2], pin[1].slice(0, 8), `${name}: the comment names the commit it stands beside`);
     assert.match(tpl(name), /change this line in the four pipeline workflows/, name);
     return uses[0];
   });
@@ -430,10 +434,10 @@ test('pipeline-postmerge: dispatched only, checks its input, asks for no more th
   assert.equal(t.match(/^ *permissions:/gm).length, 1, 'no job widens them');
 });
 
-test('pipeline-postmerge: Opus 5.5 with an 8 dollar ceiling, under a limit of its own shorter than the job limit', () => {
+test('pipeline-postmerge: Opus 5.6 with an 8 dollar ceiling, under a limit of its own shorter than the job limit', () => {
   const t = rendered('pipeline-postmerge.yml');
   assert.match(t, /prompt: "\/issue-pipeline:postmerge \$\{\{ inputs\.pr \}\}"/);
-  assert.match(t, /^ +--model claude-opus-5-5$/m);
+  assert.match(t, /^ +--model claude-opus-5-6$/m);
   assert.match(t, /^ +--max-budget-usd 8$/m);
   assert.match(t, /ISSUE_PIPELINE_GUARD: '1'/);
   // A job that reaches its own limit counts as cancelled, and the last step does not run then. So the
