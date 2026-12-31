@@ -30,7 +30,7 @@ WT, BASE_SHA (in fix mode, set by `fix.md` step 9), `docs/pipeline/<KEY>/spec.md
 
 5. **Critical or Important findings:** fix them (test-first where behaviour changes), commit, and repeat steps 1–4 on the new commits. In a ship run, also push: `git push origin "$BRANCH"`. At most 2 fix rounds. After a fix, re-run the commands in `checks.txt` and update the Commands table.
 6. Write the Standards, Spec and Confession reports (lightly cleaned), the classification and the rounds into evidence.md under "Self-review". Important findings left after round 2 go under "Known issues".
-7. Tick stage 8. Commit (`docs(pipeline): self-review for #<NUMBER>`). In a ship run, also push: `git push origin "$BRANCH"`.
+7. Tick stage 8 in a command of its own. Then commit (`docs(pipeline): self-review for #<NUMBER>`). In a ship run, also push: `git push origin "$BRANCH"`.
 
 ## Outputs
 

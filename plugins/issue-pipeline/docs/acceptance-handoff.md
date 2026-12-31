@@ -19,7 +19,7 @@ As of 2026-12-23, these had not been seen in Actions. A later entry in the log m
 - On 0.3.9 or later, a split, a sub-issue that starts from its own label, and one that starts after the merge before it. The only split so far, on 2026-11-13, created its sub-issues, and the route then refused to start them. 0.3.9 changed that rule.
 - Whether webhook payloads carry `issue_dependencies_summary`, which the route's refusal of blocked issues relies on.
 - A fix run dispatch that fails, a conflict on a head whose review was skipped, and a dispatch made with the default token instead of `PIPELINE_TOKEN`. Only the tests cover them.
-- A run on Opus 5.6 or Sonnet 5.6. Their prices came with 0.3.17, and 0.3.19 is the first version whose workflows use them.
+- A run on Opus 5.6. Its price came with 0.3.17, and 0.3.19 is the first version whose workflows use it. Sonnet 5.6 has run since, in the 0.3.19 trial.
 
 The newest "Version" entry says what its own trial still has to show.
 
@@ -835,6 +835,36 @@ What its trial has to show:
 - The number of refused tool calls. Claude Code 2.1.326 began to refuse some Bash commands with very long values when a deny rule may apply, and every session now has deny rules.
 - That a push from the ship run still starts `pipeline-review`.
 - That each session really started. The action skips the session and reports success while the workflow on a branch differs from the one on the default branch.
+
+## The 0.3.19 trial on the private sandbox, 2026-12-31
+
+The private sandbox moved to `main` of andres-skills, then at `da8c226` (pull request 66). Throwaway issue 67 asks for a function that lists the books added in a month. The run guard stopped both runs before they opened a pull request, so 0.3.19 did not pass and was not tagged.
+
+| What was checked | Run | Result |
+|---|---|---|
+| The ship run for issue 67 | 52941932758 | stopped at stage 6 after 48 turns in 195 seconds. The guard refused 1 of its 34 Bash commands; 0.89 dollars |
+| The same issue, resumed with `pipeline-go` | 52942895790 | stopped at stage 1 after 14 turns in 58 seconds. The guard refused 1 of its 8 Bash commands; 0.18 dollars |
+
+The first run ticked stage 6 with `sed` in the command that commits and pushes. The guard refuses that on purpose, because a command that runs before a push can change what is pushed. SKILL.md's Setup says to keep them apart, and stage 6 did not repeat it.
+
+The second refusal was a mistake in the guard. The session checked for CI with `[ "${CI:-}" = "true" ]`. The guard took the command `[` for a glob, read the variable after it as a hidden git subcommand, and refused. The session's comment on the issue blames the `$FLAG` in the same command. Replayed in parts, only the shell test is refused.
+
+Both sessions started on Claude Code 2.1.358 and ran on Sonnet 5.6. The first run's record gives 0.72 dollars, so the new Sonnet price works. No other tool call was refused. In the 0.3.18 trial, Sonnet 5.5 wrote both commands in a form the guard accepts, but these are too few runs to say that the new model gets refused more often.
+
+Not shown by this trial: Opus 5.6, the review and everything after it, and whether a push from the ship run starts `pipeline-review`.
+
+The search for the `CANARY.md` string, repeated after the second run, found it only in the private repository. Issue 67 is closed and its branch still exists. The private sandbox still follows `main`.
+
+## Version 0.3.20
+
+Built on the branch `fix/guard-shell-tests-0.3.20` on 2026-12-31. It fixes what stopped the 0.3.19 trial.
+
+- The guard reads `[` and `[[` as the shell's test commands. A word such as `[g]it` is still a glob.
+- Stages 4 to 8 say to tick the stage in a command of its own before the commit and the push. A test checks every stage that ticks and then pushes.
+
+What the guard does with a push has not changed, so a `sed` in the same command still ends the run. `[` is another name for the command `test`, so the new guard has to answer each command as the old one answers it with `test` in its place. It did for 2,192,000 generated commands, 1,234,991 of them with a shell test. The script was not kept. Of the 102 commands in the sessions of the 0.3.18 and 0.3.19 trials, only the one that stopped the second run gets a different answer.
+
+No template changed, and the private sandbox follows `main`, so once this is merged its trial needs no pull request there. The trial has to show what the 0.3.19 entry lists, with a ship run that reaches its pull request.
 
 ## Conventions this work followed
 

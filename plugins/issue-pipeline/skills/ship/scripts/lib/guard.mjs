@@ -320,7 +320,9 @@ const isGit = (w) => !w.expands && /^(?:[^*?[]*\/)?git$/i.test(w.text);
 const isGh = (w) => !w.expands && /^(?:[^*?[]*\/)?gh$/i.test(w.text);
 // A word the guard can't read (an expansion or a glob). As a first word followed by a push word
 // it is treated as a push it can't vouch for; as the subcommand of git or gh it is denied.
-const isDynamic = (w) => w.expands || /[*?[]/.test(w.text);
+// `[` and `[[` on their own are the shell's test commands: a bracket glob needs its closing bracket.
+const SHELL_TESTS = new Set(['[', '[[']);
+const isDynamic = (w) => w.expands || (/[*?[]/.test(w.text) && !SHELL_TESTS.has(w.text));
 
 function isPushSegment({ words }) {
   return words.length >= 2 && (isGit(words[0]) || isDynamic(words[0])) && words.slice(1).some((w) => w.text === 'push');

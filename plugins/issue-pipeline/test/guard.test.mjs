@@ -607,6 +607,35 @@ test('still allows git and gh commands whose subcommand is written out', () => {
   }
 });
 
+// Run 52942895790 stopped on the first of these: the guard took the command `[` for a glob.
+test('a shell test is a command the guard can read, not a glob', () => {
+  for (const command of [
+    `${source(HOME)} && echo "CI=\${CI:-}"; FLAG=""; [ "\${CI:-}" = "true" ] && FLAG="--in-place"; node "$PIPELINE" worktree --branch "$BRANCH" $FLAG > "$RUN_DIR/worktree.json"`,
+    '[ "$A" = "$B" ]',
+    '[[ "$A" == b* ]] && echo yes',
+    '[ $A = push ]',
+    '[ "$A" ] || git status',
+  ]) {
+    assertAllowed(command);
+  }
+  for (const command of [
+    // what follows a shell test is still read
+    '[ "$A" = b ] && git $g origin main',
+    '[ "$A" = b ] && $g $p origin main',
+    '[[ "$A" == b ]] && $g push origin main',
+    '[ "$A" = b ] && git push origin main',
+    '[ "$(git push origin main)" = b ]',
+    // it can't share a command with a push
+    `${source(HOME)} && [ "$A" = b ] && git push origin "$BRANCH"`,
+    // a real glob is still a glob
+    '[g]it $p origin main',
+    '/usr/bin/gi[t] push origin main',
+    'git [p]ush origin main',
+  ]) {
+    assertKind(command, 'forbidden');
+  }
+});
+
 test('denies eval, however it is reached', () => {
   for (const command of [
     'eval "git status"',
