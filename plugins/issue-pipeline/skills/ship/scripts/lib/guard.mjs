@@ -88,7 +88,11 @@ function mergeProblem(command) {
 
 // --- tokenizer ---
 
+// A text that never closes a quote or a parenthesis, or breaks off some other way. No shell can read
+// it to the end either.
 class Unparseable extends Error {}
+// A text that a shell can read and the tokenizer can't.
+class Unsupported extends Unparseable {}
 
 // Words that stand in front of a command without being it: the shell's compound-command words, and
 // the builtins that run the command after them.
@@ -101,8 +105,10 @@ const PLAIN_WORD = /[^\s;&|()<>'"`$\\]+(?=[\s;&|()<>]|$)/y;
 // when it is quoted, in a comment, or after a pattern of a `case`, and `case` and `esac` are the
 // shell's words only where a command can start, so `echo case` opens nothing. What is still open is
 // kept in a list, so only a double quote nests calls. `quoted` says that `from` is inside one.
-function skipNested(s, from, quoted = false) {
-  const opened = []; // '(', '$(', '${', '"${' (a ${ inside double quotes) and 'case'
+// `shell` is whose reading this is. They differ on a ' inside "${...}": to find the }, bash pairs
+// them as it does outside double quotes, and zsh takes each for an ordinary character.
+function skipNested(s, from, shell, quoted = false) {
+  const opened = []; // '(', '$(', '${', '"${' (one where a ' is an ordinary character) and 'case'
   let commandStart = false; // whether a command can start at i
   let wordStart = false; // whether a word, so also a comment, can
   let i = from;
@@ -117,11 +123,11 @@ function skipNested(s, from, quoted = false) {
       opened.push('$(');
       step(2, true);
     } else if (c === '$' && s[i + 1] === '{') {
-      opened.push(top === '"${' || (!top && quoted) ? '"${' : '${');
+      opened.push(shell === 'zsh' && (top === '"${' || (!top && quoted)) ? '"${' : '${');
       step(2, false);
     } else if (top === '${' || top === '"${') {
       if (c === '}') opened.pop();
-      i = c === '}' ? i + 1 : skipCharacter(s, i, top === '"${');
+      i = c === '}' ? i + 1 : skipCharacter(s, i, shell, top === '"${');
     } else if (c === ' ' || c === '\t' || c === '\r') {
       wordStart = true;
       i += 1;
@@ -142,7 +148,7 @@ function skipNested(s, from, quoted = false) {
       const word = commandStart ? PLAIN_WORD.exec(s)?.[0] : undefined;
       if (word === 'case') opened.push('case');
       else if (word === 'esac' && top === 'case') opened.pop();
-      i = word ? i + word.length : skipCharacter(s, i, false);
+      i = word ? i + word.length : skipCharacter(s, i, shell, false);
       commandStart = COMMAND_PREFIXES.has(word) || COMPOUND_ENDS.has(word);
       wordStart = false;
     }
@@ -152,12 +158,12 @@ function skipNested(s, from, quoted = false) {
 }
 
 // The index after the character at i, or after what it opens: an escape, a quoted string or
-// backticks. Inside double quotes a ' is an ordinary character.
-function skipCharacter(s, i, quoted) {
+// backticks. `quoted` says that a ' is an ordinary character here.
+function skipCharacter(s, i, shell, quoted) {
   const c = s[i];
   if (c === '\\') return i + 2;
   if (c === "'" && !quoted) return skipSingle(s, i);
-  if (c === '"') return skipDouble(s, i);
+  if (c === '"') return skipDouble(s, i, shell);
   if (c === '`') return skipBackticks(s, i);
   return i + 1;
 }
@@ -182,13 +188,13 @@ function skipSingle(s, open) {
   return close + 1;
 }
 
-function skipDouble(s, open) {
+function skipDouble(s, open, shell) {
   let i = open + 1;
   while (i < s.length) {
     const c = s[i];
     if (c === '"') return i + 1;
-    if (c === '$' && (s[i + 1] === '(' || s[i + 1] === '{')) i = skipNested(s, i, true);
-    else i = skipCharacter(s, i, true);
+    if (c === '$' && (s[i + 1] === '(' || s[i + 1] === '{')) i = skipNested(s, i, shell, true);
+    else i = skipCharacter(s, i, shell, true);
   }
   throw new Unparseable('unbalanced double quote');
 }
@@ -211,18 +217,20 @@ const REDIRECT_OP = /^(?:&>>|&>|<<<|<<-|<<|>>|>&|>\||<>|<&|>|<)/;
 // source slice, `expands` is true when the word contains a $ expansion or a backtick, and
 // `subst` when it contains a command substitution (also inside ${...}). `seps` lists every
 // separator in order, empty segments included, so a whitelist can see exactly what joined the
-// segments. `nested` lists what is inside each expansion as { text, runs }: `runs` is true for a
-// command substitution, whose text is a command, and false for a ${...} or $((...)), where only
-// the substitutions inside it run. Tokenizing such a text (runs = false) gives no segments, only
-// its own `nested`. Returns null for a text it can't tokenize (unbalanced quotes, a heredoc, and
-// so on).
-function tokenize(text, runs = true) {
+// segments. `nested` lists what is inside each expansion as { text, runs, quoted }: `runs` is true
+// for a command substitution, whose text is a command, and false for a ${...} or $((...)), where
+// only the substitutions inside it run. Tokenizing such a text (runs = false) gives no segments,
+// only its own `nested`, and `quoted` says that it is inside double quotes. `shell` is whose
+// reading to follow (see skipNested). For a text it can't tokenize (unbalanced quotes, a heredoc,
+// and so on) it returns { failed, before }: bash runs a command line by line, so when it can't read
+// one, it has already run the lines `before` it.
+function tokenize(text, shell, { runs, quoted } = { runs: true }) {
+  const tokenizer = new Tokenizer(text, shell);
   try {
-    const tokenizer = new Tokenizer(text);
-    return runs ? tokenizer.run() : tokenizer.runExpansion();
+    return runs ? tokenizer.run() : tokenizer.runExpansion(quoted);
   } catch (err) {
-    if (err instanceof Unparseable) return null;
-    throw err;
+    if (!(err instanceof Unparseable)) throw err;
+    return { failed: true, before: err instanceof Unsupported ? '' : text.slice(0, tokenizer.lineStart) };
   }
 }
 
@@ -231,9 +239,11 @@ const emptySegment = () => ({ words: [], redirs: [], subst: false, start: -1, en
 // One pass over one command. Each take* and read* method starts at this.i and leaves it after
 // what it consumed.
 class Tokenizer {
-  constructor(cmd) {
+  constructor(cmd, shell) {
     this.cmd = cmd;
+    this.shell = shell;
     this.i = 0;
+    this.lineStart = 0; // where the line at i starts; a newline in quotes starts none
     this.segments = [];
     this.seps = [];
     this.nested = [];
@@ -248,15 +258,31 @@ class Tokenizer {
     return { segments: this.segments, seps: this.seps, nested: this.nested };
   }
 
-  runExpansion() {
+  runExpansion(quoted) {
+    let inDouble = false;
     while (this.i < this.cmd.length) {
       const c = this.cmd[this.i];
       if (c === '\\') this.i += 2;
-      else if (c === '$') this.takeDollar(true);
-      else if (c === '`') this.takeBackticks(true);
-      else this.i += 1;
+      else if (c === '$') this.takeDollar(quoted || inDouble);
+      else if (c === '`') this.takeBackticks(quoted || inDouble);
+      else if (c === "'" && !inDouble) this.skipQuoteInExpansion(quoted);
+      else {
+        if (c === '"') inDouble = !inDouble;
+        this.i += 1;
+      }
     }
     return { segments: [], seps: [], nested: this.nested };
+  }
+
+  // Passes over a '...' in which nothing can run, such as the '`' in ${A//'`'/}. It reads on into any
+  // other, because the ' can be text and what is between them then runs, as ls does in
+  // "${A:-'$(ls)'}" and in ((${A:-'$(ls)'})). To zsh a ' inside "${...}" is always text.
+  skipQuoteInExpansion(quoted) {
+    const { cmd, i, shell } = this;
+    const close = cmd.indexOf("'", i + 1);
+    const canQuote = close > 0 && !(quoted && shell === 'zsh');
+    const inert = canQuote && !/[$\\]|`[^`]+`/.test(cmd.slice(i + 1, close));
+    this.i = inert ? close + 1 : i + 1;
   }
 
   readNext() {
@@ -331,26 +357,27 @@ class Tokenizer {
   // A $(...) or ${...} is taken whole, and its inside goes to `nested`; a plain $NAME is taken one
   // character at a time (the name's characters come through as literals).
   takeDollar(quoted = false) {
-    const { cmd, i } = this;
+    const { cmd, i, shell } = this;
     if (cmd[i + 1] === '(') {
-      const end = skipNested(cmd, i);
+      const end = skipNested(cmd, i, shell);
       // `$((` is arithmetic when the parentheses close together, else a subshell in a substitution.
-      const arithmetic = cmd[i + 2] === '(' && skipNested(cmd, i + 2) === end - 1
+      const arithmetic = cmd[i + 2] === '(' && skipNested(cmd, i + 2, shell) === end - 1
         && canBeArithmetic(cmd.slice(i + 3, end - 2));
-      if (arithmetic) this.nestExpansion(cmd.slice(i + 3, end - 2));
+      if (arithmetic) this.nestExpansion(cmd.slice(i + 3, end - 2), true);
       else this.nested.push({ text: cmd.slice(i + 2, end - 1), runs: true });
       this.take(cmd.slice(i, end), end, { subst: true });
     } else if (cmd[i + 1] === '{') {
-      const end = skipNested(cmd, i, quoted);
-      const subst = this.nestExpansion(cmd.slice(i + 2, end - 1));
+      const end = skipNested(cmd, i, shell, quoted);
+      const subst = this.nestExpansion(cmd.slice(i + 2, end - 1), quoted);
       this.take(cmd.slice(i, end), end, { expands: true, subst });
     } else this.take('$', i + 1, { expands: true });
   }
 
   // Keeps the inside of a ${...} or $((...)) when it holds a substitution, and says whether it does.
-  nestExpansion(text) {
+  // Quotes in arithmetic are text, as they are inside double quotes.
+  nestExpansion(text, quoted) {
     const subst = /\$\(|`/.test(text);
-    if (subst) this.nested.push({ text, runs: false });
+    if (subst) this.nested.push({ text, runs: false, quoted });
     return subst;
   }
 
@@ -394,8 +421,8 @@ class Tokenizer {
   readRedirect() {
     const { cmd, i, word } = this;
     const op = REDIRECT_OP.exec(cmd.slice(i, i + 3))[0];
-    if (op.startsWith('<<')) throw new Unparseable('heredoc');
-    if (cmd[i + op.length] === '(') throw new Unparseable('process substitution');
+    if (op.startsWith('<<')) throw new Unsupported('heredoc');
+    if (cmd[i + op.length] === '(') throw new Unsupported('process substitution');
     let start = i;
     if (word && !word.expands && /^\d+$/.test(word.text) && cmd.slice(word.start, word.end) === word.text) {
       start = word.start; // `2>&1`: the digits are the file descriptor, not an argument
@@ -414,6 +441,7 @@ class Tokenizer {
     const width = (cmd[i] === '&' || cmd[i] === '|') && cmd[i + 1] === cmd[i] ? 2 : 1;
     this.seps.push(cmd.slice(i, i + width));
     this.i += width;
+    if (cmd[i] === '\n') this.lineStart = this.i;
   }
 }
 
@@ -897,20 +925,27 @@ const TOO_COMPLEX = 'a command too complex to check';
 // nested expansions would take the hook past its timeout, which counts as allow.
 const MAX_NESTING = 10;
 
+// The guard doesn't know which shell will run the command, so where bash and zsh can read it
+// differently it has to pass both readings.
 export function checkCommand(command, { home, readFile = defaultReadFile } = {}) {
-  return check(command, { home, readFile }, 0);
+  const readAs = (shell) => check(command, { home, readFile, shell }, 0);
+  const zsh = readAs('zsh');
+  const readAlike = !command.includes('${') || !command.includes("'");
+  if (readAlike || zsh.kind === 'forbidden') return zsh;
+  const bash = readAs('bash');
+  return bash.allow ? zsh : bash;
 }
 
 // The first problem inside a command's expansions: a substitution is checked as the command it is.
 function nestedProblem(nested, options, depth) {
   if (nested.length > 0 && depth === MAX_NESTING) return TOO_COMPLEX;
-  for (const { text, runs } of nested) {
+  for (const { text, runs, quoted } of nested) {
     let problem;
     if (runs) {
       problem = check(text, options, depth + 1).reason;
     } else {
-      const inside = tokenize(text, false);
-      problem = inside ? nestedProblem(inside.nested, options, depth + 1) : TOO_COMPLEX;
+      const inside = tokenize(text, options.shell, { runs, quoted });
+      problem = inside.failed ? TOO_COMPLEX : nestedProblem(inside.nested, options, depth + 1);
     }
     if (problem) return problem;
   }
@@ -923,11 +958,12 @@ function check(command, options, depth) {
 
   const text = command.trim();
   if (FUNCTION_DEFINITION.test(text)) return deny(DEFINES);
-  const tokens = tokenize(text);
-  if (!tokens) {
+  const tokens = tokenize(text, options.shell);
+  if (tokens.failed) {
     if (mentionsPush(text)) return deny(TOO_COMPLEX);
     const settings = rawSettingsProblem(text);
-    return settings ? deny(settings) : ALLOW;
+    if (settings) return deny(settings);
+    return tokens.before ? check(tokens.before, options, depth) : ALLOW;
   }
 
   // The merge rules again, over the words with their quotes and escapes taken off.

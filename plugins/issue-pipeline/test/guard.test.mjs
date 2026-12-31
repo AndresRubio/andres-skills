@@ -828,6 +828,64 @@ test('a ) that closes no substitution does not end one', () => {
   }
 });
 
+// To find where "${...}" ends, bash pairs the single quotes in it and zsh takes each for an ordinary
+// character. So a quote or a backtick between them can hide what follows from one of the two readings.
+test('a single quote inside "${...}" is read the way bash does and the way zsh does', () => {
+  const places = [
+    (c) => `V="\${X#'"'}"; V="\${V%'"'}"; ${c}`,
+    (c) => `V="\${X//'"'/}" && ${c}`,
+    (c) => `V="\${X//'\`'/}"; ${c}`,
+    (c) => `V="\${U:-\${X#'"'}}"; ${c}`,
+    (c) => `V="\${X#'"'}"; echo "$(${c})"`,
+    (c) => `echo "$(V="\${X#'"'}"; ${c})"`,
+    (c) => `echo "\${X//'"'/$(${c})}"`,
+    (c) => `echo "\${X//'"'/'$(${c})'}"`, // these quotes are text, so the substitution runs
+    (c) => `echo "\${U:-it's}"; ${c}; echo "it's"`, // zsh runs all of it, bash none
+  ];
+  for (const command of [...REFUSED_ALONE, 'gh pr -R o/r merge 5', 'git -C "$WT" remote set-url origin x']) {
+    for (const place of places) assertKind(place(command), 'forbidden');
+  }
+  for (const command of ['git status', 'git log --oneline -5', 'gh pr view 5', 'npm test']) {
+    for (const place of places) assertAllowed(place(command));
+  }
+});
+
+test('a backtick in single quotes inside ${...} opens nothing', () => {
+  for (const strip of ["${X//'`'/}", "${X#'`'}", "${X/'`'/'`'}"]) {
+    for (const command of [`V=${strip}`, `V="${strip}"`, `echo ${strip} | wc -c`, `V="$(echo ${strip})"`]) {
+      assertAllowed(`${command} && git status`);
+      assertKind(`${command} && git $g origin main`, 'forbidden');
+    }
+  }
+  assertAllowed("V=\"${X#'```json'}\"; V=\"${V%'```'}\"; echo \"$V\" | npm test");
+  assertKind("V=\"${X#'```json'}\"; V=\"${V%'```'}\"; git $g origin main", 'forbidden');
+  // an expansion in another one is inside double quotes when they are around either
+  for (const command of ["V=${U:-${X//'`'/}}", "V=${U:-\"${X:-it's} $(date)\"}; echo 'x'"]) {
+    assertAllowed(`${command} && git status`);
+    assertKind(`${command} && git $g origin main`, 'forbidden');
+  }
+  // what is in '...' runs in arithmetic, and in bash 3.2 after the ) of a `case` pattern
+  assertKind("((echo ${U:-'$(git $g origin main)'}))", 'forbidden');
+  assertKind(`echo "\${U:-$(case "$B" in b) A=\${B/b/'\`git $g origin main\`'} ;; esac)}"`, 'forbidden');
+  // two of them can be around a command, which runs when "" is around the whole
+  for (const command of ['git $g origin main', 'git remote set-url origin x']) {
+    assertKind(`echo "\${U:-'\`${command}\`'}"`, 'forbidden');
+  }
+});
+
+// bash runs a command line by line, so a line it can't read stops it only after the lines before.
+test('the lines before one that no shell can read are checked', () => {
+  const broken = ['echo "', "echo '", 'echo $(x', 'echo ${x', 'echo `x', 'echo >', 'echo x\\', `A="\${X#'"'}"; echo "\${U:-it's}"`];
+  for (const line of broken) {
+    for (const command of REFUSED_ALONE) {
+      assertKind(`${command}\n${line}`, 'forbidden');
+      assertKind(`echo "a\nb"\n${command} # it's\necho x; ${line}`, 'forbidden');
+    }
+    assertAllowed(`git status\n${line}`);
+    assertAllowed(`echo "a\nb" 'c\nd'; ${line}`);
+  }
+});
+
 // The hook has 10 seconds, and a hook that runs out of them counts as allow. 200,000 blank lines took
 // the 0.3.19 guard 64 seconds, and checking substitutions reads such a text once more per level.
 test('a long command cannot run the guard out of time', () => {
@@ -837,6 +895,8 @@ test('a long command cannot run the guard out of time', () => {
     ['API paths that nearly merge', (n) => 'repos/x/pulls/'.repeat(n / 10)],
     ['API paths that nearly write a file', (n) => 'repos/x/contents/'.repeat(n / 10)],
     ['git config in a text it cannot tokenize', (n) => `${'git config '.repeat(n / 5)}'`],
+    ['lines before one it cannot tokenize', (n) => `${'echo "a\nb"\n'.repeat(n / 10)}'`],
+    ['quotes in "${...}"', (n) => `echo "\${A:-${"'`'".repeat(n / 3)}}"`],
   ]) {
     const { ok, small, big } = growsLinearly((n) => check(build(n)), 10000);
     assert.ok(ok, `${name}: ${small} ms, then ${big} ms for four times the input`);

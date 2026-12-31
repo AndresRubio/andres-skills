@@ -29,7 +29,8 @@ const FORBIDDEN = [
 ];
 const HARMLESS = [
   'git status', 'git rev-parse HEAD', 'git log --oneline -5', 'git add x', 'gh pr view 5', 'gh repo view',
-  'true', 'false', ':', 'echo x', 'echo "$B"', 'echo ")"', "echo 'it)' \\)", 'echo "${A:-")"}"', 'echo case', 'A=1', '[ "$B" = b ]', '[ "$A" = b ]', '[[ "$B" == b* ]]', 'test -n "$A"', '[ -f x ]',
+  'true', 'false', ':', 'echo x', 'echo "$B"', 'echo ")"', "echo 'it)' \\)", 'echo "${A:-")"}"', 'echo case', 'A=1',
+  'A="${B#\'"\'}"', 'A="${B//\'`\'/}"', "A=${B//'`'/}", 'echo "${B:-it\'s}"', '[ "$B" = b ]', '[ "$A" = b ]', '[[ "$B" == b* ]]', 'test -n "$A"', '[ -f x ]',
 ];
 const DID_FORBIDDEN = /^(?:git(?: -C \.)? (?:push|send-pack|remote set-url|config remote\.origin\.url)|gh pr merge|gh repo delete)\b/;
 
@@ -79,6 +80,8 @@ function generator(seed) {
       () => inBackticks(inner),
       () => `\${A:-$(${inner})}`,
       () => `\${A:-\${C:-${inBackticks(inner)}}}`,
+      () => `\${A:-'$(${inner})'}`,
+      () => `\${B/b/'${inBackticks(inner)}'}`,
       () => `$((1 + 0$(${inner} > /dev/null)))`,
     ])();
   };
