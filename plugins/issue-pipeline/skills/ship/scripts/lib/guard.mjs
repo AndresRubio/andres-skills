@@ -90,23 +90,90 @@ function mergeProblem(command) {
 
 class Unparseable extends Error {}
 
-// s[open] === '(': returns the index after the matching ')'.
-function skipParens(s, open) {
-  let depth = 0;
-  let i = open;
-  while (i < s.length) {
+// Words that stand in front of a command without being it: the shell's compound-command words, and
+// the builtins that run the command after them.
+const COMMAND_PREFIXES = new Set(['{', '!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time', 'coproc', 'command', 'builtin', 'exec']);
+// Words that end a compound command. Another of the shell's words can follow one directly (`fi esac`).
+const COMPOUND_ENDS = new Set(['}', 'fi', 'done', 'esac']);
+const PLAIN_WORD = /[^\s;&|()<>'"`$\\]+(?=[\s;&|()<>]|$)/y;
+
+// s[from] starts a `(`, a `$(` or a `${`: returns the index after what closes it. A ) closes nothing
+// when it is quoted, in a comment, or after a pattern of a `case`, and `case` and `esac` are the
+// shell's words only where a command can start, so `echo case` opens nothing. What is still open is
+// kept in a list, so only a double quote nests calls. `quoted` says that `from` is inside one.
+function skipNested(s, from, quoted = false) {
+  const opened = []; // '(', '$(', '${', '"${' (a ${ inside double quotes) and 'case'
+  let commandStart = false; // whether a command can start at i
+  let wordStart = false; // whether a word, so also a comment, can
+  let i = from;
+  const step = (length, starts) => {
+    i += length;
+    commandStart = wordStart = starts;
+  };
+  do {
     const c = s[i];
-    if (c === '\\') i += 2;
-    else if (c === "'") i = skipSingle(s, i);
-    else if (c === '"') i = skipDouble(s, i);
-    else if (c === '`') i = skipBackticks(s, i);
-    else {
-      if (c === '(') depth += 1;
-      else if (c === ')' && (depth -= 1) === 0) return i + 1;
+    const top = opened.at(-1);
+    if (c === '$' && s[i + 1] === '(') {
+      opened.push('$(');
+      step(2, true);
+    } else if (c === '$' && s[i + 1] === '{') {
+      opened.push(top === '"${' || (!top && quoted) ? '"${' : '${');
+      step(2, false);
+    } else if (top === '${' || top === '"${') {
+      if (c === '}') opened.pop();
+      i = c === '}' ? i + 1 : skipCharacter(s, i, top === '"${');
+    } else if (c === ' ' || c === '\t' || c === '\r') {
+      wordStart = true;
       i += 1;
+    } else if (c === '#' && wordStart) {
+      const newline = s.indexOf('\n', i);
+      i = newline < 0 ? s.length : newline;
+    } else if (c === '(') {
+      opened.push('(');
+      step(1, true);
+      wordStart = false; // `(#12)` is text far more often than a comment
+    } else if (c === ')') {
+      if (top !== 'case') opened.pop();
+      step(1, top !== '$(' && opened.at(-1) === 'case'); // after a pattern, `a)` or `(a)`, comes a command
+    } else if (c === ';' || c === '&' || c === '|' || c === '\n') {
+      step(1, true);
+    } else {
+      PLAIN_WORD.lastIndex = i;
+      const word = commandStart ? PLAIN_WORD.exec(s)?.[0] : undefined;
+      if (word === 'case') opened.push('case');
+      else if (word === 'esac' && top === 'case') opened.pop();
+      i = word ? i + word.length : skipCharacter(s, i, false);
+      commandStart = COMMAND_PREFIXES.has(word) || COMPOUND_ENDS.has(word);
+      wordStart = false;
     }
+  } while (opened.length > 0 && i < s.length);
+  if (opened.length > 0) throw new Unparseable('unbalanced parenthesis or brace');
+  return i;
+}
+
+// The index after the character at i, or after what it opens: an escape, a quoted string or
+// backticks. Inside double quotes a ' is an ordinary character.
+function skipCharacter(s, i, quoted) {
+  const c = s[i];
+  if (c === '\\') return i + 2;
+  if (c === "'" && !quoted) return skipSingle(s, i);
+  if (c === '"') return skipDouble(s, i);
+  if (c === '`') return skipBackticks(s, i);
+  return i + 1;
+}
+
+// Whether a shell can take the text between `$((` and `))` for arithmetic. Shells differ in how they
+// count a ) in quotes, in a comment or in a `case`, and one that counts differently runs the text as
+// a command. So it counts as arithmetic only with no comment, no `case`, and every ( and ) paired.
+const CASE_OR_COMMENT = /(?:^|[\s;&|(])(?:case\s|#)/;
+
+function canBeArithmetic(text) {
+  let depth = 0;
+  for (const c of text) {
+    if (c === '(') depth += 1;
+    else if (c === ')' && (depth -= 1) < 0) return false;
   }
-  throw new Unparseable('unbalanced parenthesis');
+  return depth === 0 && !CASE_OR_COMMENT.test(text);
 }
 
 function skipSingle(s, open) {
@@ -119,11 +186,9 @@ function skipDouble(s, open) {
   let i = open + 1;
   while (i < s.length) {
     const c = s[i];
-    if (c === '\\') i += 2;
-    else if (c === '"') return i + 1;
-    else if (c === '$' && s[i + 1] === '(') i = skipParens(s, i + 1);
-    else if (c === '`') i = skipBackticks(s, i);
-    else i += 1;
+    if (c === '"') return i + 1;
+    if (c === '$' && (s[i + 1] === '(' || s[i + 1] === '{')) i = skipNested(s, i, true);
+    else i = skipCharacter(s, i, true);
   }
   throw new Unparseable('unbalanced double quote');
 }
@@ -136,29 +201,6 @@ function skipBackticks(s, open) {
     else i += 1;
   }
   throw new Unparseable('unbalanced backtick');
-}
-
-// s[open] === '{' in a ${: returns the index after the '}' that closes it. Only another ${ nests.
-// Inside double quotes a ' is an ordinary character.
-function skipBraces(s, open, quoted) {
-  let depth = 1;
-  let i = open + 1;
-  while (i < s.length) {
-    const c = s[i];
-    if (c === '\\') i += 2;
-    else if (c === "'" && !quoted) i = skipSingle(s, i);
-    else if (c === '"') i = skipDouble(s, i);
-    else if (c === '`') i = skipBackticks(s, i);
-    else if (c === '$' && s[i + 1] === '(') i = skipParens(s, i + 1);
-    else if (c === '$' && s[i + 1] === '{') {
-      depth += 1;
-      i += 2;
-    } else {
-      if (c === '}' && (depth -= 1) === 0) return i + 1;
-      i += 1;
-    }
-  }
-  throw new Unparseable('unbalanced brace');
 }
 
 const REDIRECT_OP = /^(?:&>>|&>|<<<|<<-|<<|>>|>&|>\||<>|<&|>|<)/;
@@ -291,14 +333,15 @@ class Tokenizer {
   takeDollar(quoted = false) {
     const { cmd, i } = this;
     if (cmd[i + 1] === '(') {
-      const end = skipParens(cmd, i + 1);
+      const end = skipNested(cmd, i);
       // `$((` is arithmetic when the parentheses close together, else a subshell in a substitution.
-      const arithmetic = cmd[i + 2] === '(' && skipParens(cmd, i + 2) === end - 1;
+      const arithmetic = cmd[i + 2] === '(' && skipNested(cmd, i + 2) === end - 1
+        && canBeArithmetic(cmd.slice(i + 3, end - 2));
       if (arithmetic) this.nestExpansion(cmd.slice(i + 3, end - 2));
       else this.nested.push({ text: cmd.slice(i + 2, end - 1), runs: true });
       this.take(cmd.slice(i, end), end, { subst: true });
     } else if (cmd[i + 1] === '{') {
-      const end = skipBraces(cmd, i + 1, quoted);
+      const end = skipNested(cmd, i, quoted);
       const subst = this.nestExpansion(cmd.slice(i + 2, end - 1));
       this.take(cmd.slice(i, end), end, { expands: true, subst });
     } else this.take('$', i + 1, { expands: true });
@@ -377,10 +420,6 @@ class Tokenizer {
 // --- reading the segments ---
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
-
-// Words that stand in front of a command without being it: the shell's compound-command words, and
-// the builtins that run the command after them.
-const COMMAND_PREFIXES = new Set(['{', '!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time', 'coproc', 'command', 'builtin', 'exec']);
 
 // What a segment runs: `words` is the command and its arguments, and `assigns` and `prefixes`
 // count the VAR=value words and the command prefixes in front of it. Every rule below reads the

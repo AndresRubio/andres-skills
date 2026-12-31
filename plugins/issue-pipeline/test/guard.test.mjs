@@ -785,9 +785,46 @@ test('substitutions nested past any real use are refused, and reading them stays
     ['defaults that never close', (n) => '${A:-'.repeat(n)],
     ['commands that never close, in defaults', (n) => '${$(}'.repeat(n)],
     ['keywords', (n) => 'if '.repeat(n)],
+    ['cases in a substitution', (n) => `$(${'case a in b) '.repeat(n)})`],
+    ['comments in a substitution', (n) => `$(${'# )\n'.repeat(n)})`],
+    ['a long word in a substitution', (n) => `$(${'a'.repeat(n)}')`],
   ]) {
     const { ok, small, big } = growsLinearly((n) => check(build(n)), 10000);
     assert.ok(ok, `${name}: ${small} ms, then ${big} ms for four times the input`);
+  }
+});
+
+// CI found the first of these: bash 5 runs a `case` inside $(...), while the bash 3.2 of macOS calls
+// it a syntax error. The guard took the ) of the pattern for the end of the substitution.
+test('a ) that closes no substitution does not end one', () => {
+  const places = [
+    (c) => `echo "$(case "$B" in b) ${c} ;; esac)"`,
+    (c) => `echo $(case "$B" in b) ${c} ;; esac)`,
+    (c) => `echo "$(case "$B" in a) : ;; b) ${c} ;; esac)"`,
+    (c) => `echo "$(case "$B" in (a) : ;; b) ${c} ;; esac)"`,
+    (c) => `echo "$(case "$B" in\na | b)\n${c}\n;;\nesac)"`,
+    (c) => `echo "$(case "$B" in b) case "$A" in a) : ;; esac ;; c) ${c} ;; esac)"`,
+    (c) => `echo "$(case "$B" in (a) case "$A" in b) : ;; esac ;; b) ${c} ;; esac)"`,
+    (c) => `echo "$(case "$B" in a) if x; then y; fi esac; ${c})"`,
+    (c) => `echo "$(if x; then case "$B" in b) echo 'a"b'; ${c} ;; esac; fi)"`,
+    (c) => `echo "\${A:-$(case "$B" in b) ${c} ;; esac)}"`,
+    (c) => `echo $((1 + $(case "$B" in b) ${c} ;; esac)))`,
+    (c) => `echo $((case "$B" in b) ${c} ;; esac))`,
+    (c) => `echo $((${c} # it's a ) note\n))`,
+    (c) => `echo $((echo ")" && ${c}))`,
+    (c) => `echo $((echo \\) && ${c}))`,
+    (c) => `echo "$(echo a # b )\n${c})"`,
+    (c) => `echo "$(# it's )\n${c})"`,
+    (c) => `echo "$(echo "\${A:-")"}"; ${c})"`,
+    (c) => `echo "$(echo \${A:-)}; ${c})"`,
+  ];
+  for (const command of REFUSED_ALONE) {
+    for (const place of places) assertKind(place(command), 'forbidden');
+  }
+  // the substitution still ends where it should, so what follows it is read as before
+  for (const inside of ['echo case', 'echo in case of a # b\n', 'case "$B" in b) echo 1 ;; *) echo 2 ;; esac', 'echo a#b', 'for case in a b; do echo x; done', 'echo $(ls) case', 'echo $((16#ff)) ${#A} $#', 'echo a (#1)']) {
+    assertAllowed(`x="$(${inside})" && git status`);
+    assertKind(`x="$(${inside})" && { git $g origin main; }`, 'forbidden');
   }
 });
 
