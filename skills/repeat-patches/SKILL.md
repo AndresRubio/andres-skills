@@ -45,12 +45,18 @@ For each area, read the code as it is now and quote the lines that show the caus
 - a sequence of steps that each caller, or an agent reading prose, has to repeat correctly
 - a state that can be left half-written
 - a module that depends on another's internals
+- a condition the code relies on but never checks, so every new caller has to know it
+- a lifecycle spread over several status fields and flags, with no single place that says which moves are allowed
+
+When the cause doesn't show on a first read, ask two things of the code. Which conditions does it rely on without checking them: an order two calls must follow, a field that must be set before another is read, two values that must change together? And which status fields and flags describe one lifecycle between them? For the second, write out the states and the moves the code allows, and look for a combination of values that matches no state. Then hold each answer against the list from step 2. An unchecked condition behind two or more corrections is a shared cause. So is one lifecycle whose disallowed moves account for two or more, even when each was a different move. A condition or a lifecycle behind fewer than two is no shared cause, and no proposal rests on it. If it is a bug still in the code, it goes in the list of those in step 6. Otherwise it stays out of the report.
 
 Other causes are outside the structure: a platform that behaves differently from its documentation, unrelated mistakes that share a file, a requirement that changed. Sometimes the last correction already removed the cause. "No shared cause" is a finding: report it in one line with the reason.
 
 ## 4. Propose one change for each area with a shared cause
 
 Name the change and say what it adds, what it deletes, which files it touches and roughly how large it is. Then say what could go wrong and what would be hard to undo.
+
+For an unchecked condition, the change usually checks it in one place that every caller goes through. For a scattered lifecycle, it usually makes the states one type and the allowed moves one table.
 
 ## 5. Test the proposal against the past
 
