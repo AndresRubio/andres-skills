@@ -862,7 +862,22 @@ Built on the branch `fix/guard-shell-tests-0.3.20` on 2026-12-31. It fixes what 
 - The guard reads `[` and `[[` as the shell's test commands. A word such as `[g]it` is still a glob.
 - Stages 4 to 8 say to tick the stage in a command of its own before the commit and the push. A test checks every stage that ticks and then pushes.
 
-What the guard does with a push has not changed, so a `sed` in the same command still ends the run. `[` is another name for the command `test`, so the new guard has to answer each command as the old one answers it with `test` in its place. It did for 2,192,000 generated commands, 1,234,991 of them with a shell test. The script was not kept. Of the 102 commands in the sessions of the 0.3.18 and 0.3.19 trials, only the one that stopped the second run gets a different answer.
+A `sed` in the command that pushes still ends the run.
+
+The first commit, `8102801`, says the rules for pushes and merges did not change. That is wrong, and a review of the pull request found it. Refusing `[` had been hiding two gaps in the guard, and that commit opened them for any command with a shell test:
+
+- A command after `{`, `then`, `do` or a similar word was not checked, so `[ "$A" = b ] && { git remote set-url origin x; }` was allowed.
+- A command inside `$(...)` was not checked, so `[ "$(git $g origin main)" = b ]` was allowed.
+
+The commit was compared with what 0.3.19 answers for `test`, and 0.3.19 has the same two gaps there, so the comparison could not show them. The second commit closes both, for `[`, for `test` and everywhere else:
+
+- Every rule now finds the command after such words, and each `$(...)`, backtick, `${...}` and `$((...))` is read for the commands inside it.
+- Some long commands took the guard more than a minute to read, and the hook allows a command when its 10 seconds run out. 200,000 blank lines did it in 0.3.19 too. The slow patterns were rewritten and gave the same answers as the old ones on 3,000,000 generated texts.
+- `git config <key>` with nothing after it only reads, so it is allowed now.
+
+`test/guard-shell.test.mjs` is new. It builds random commands, runs the ones the guard allows in a real shell with a fake `git` and `gh`, and fails if one of them pushes, merges or changes a remote. With 0.3.19, 215 of 802 allowed commands did. With the first commit, 260 of 969 did. With the second, none did in four runs of 9,000 commands each.
+
+Of the 102 commands in the sessions of the 0.3.18 and 0.3.19 trials, only the one that stopped the second run gets a different answer. In 3,559 commands from local sessions in this repository, 34 are newly allowed (23 shell tests and 11 that read a setting) and 2 are newly refused. Both of those start a program held in a variable, with a variable as its first argument, inside a loop. The guard already refused that outside a loop, because it cannot tell what runs, so a pipeline run that writes such a loop would be stopped. What the guard still does not read is in the README, under "Run guard".
 
 No template changed, and the private sandbox follows `main`, so once this is merged its trial needs no pull request there. The trial has to show what the 0.3.19 entry lists, with a ship run that reaches its pull request.
 
