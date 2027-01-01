@@ -241,6 +241,21 @@ test('no backticked span under skills/ship combines a git push with a command su
   }
 });
 
+// Run 52941932758 ticked stage 6 with sed in the command that pushed, so the run guard ended the
+// run. The push can be in the step that ticks or in the one after it, as in stage 4.
+test('a tick that is followed by a push has a command of its own', () => {
+  const ticks = [];
+  for (const file of readdirSync(path.join(SKILL_DIR, 'stages'))) {
+    const steps = section(read(`stages/${file}`), 'Steps').split(/^(?=\d+\. )/m);
+    steps.forEach((text, i) => {
+      if (!/^\d+\. Tick stage/.test(text) || !`${text}${steps[i + 1] ?? ''}`.includes('git push')) return;
+      ticks.push(file);
+      assert.match(text, /^\d+\. Tick stage.*\bin a command of its own\b/, `${file}: ${text}`);
+    });
+  }
+  assert.deepEqual(ticks.sort(), ['04-spec.md', '05-plan.md', '06-build.md', '07-verify.md', '08-review.md']);
+});
+
 // --- Task 16c: runs in progress (D16) ---
 
 import { checkCommand } from '../skills/ship/scripts/lib/guard.mjs';

@@ -23,7 +23,7 @@ Implement the plan test-first, committing and pushing as you go.
    - The pipeline's stop rules win over the skill's own rulings ("Rulings, not stalls"). In any situation listed in the table below, don't record a ruling and carry on: do what the mode sections below say. The same goes for any question it would ask a human.
    - After its final whole-branch review, and before it deletes its workspace, copy the ledger once more and commit and push it the same way, so the rulings made in that review are on the branch. Then don't invoke finishing-a-development-branch: return here and go on to stage 7, or stop if the table below says so.
 4. After every task: `node "$PIPELINE" diff-size --base "$BASE_SHA"`. If `files` exceeds `maxPrSize.files` or `lines` exceeds `maxPrSize.lines`, hard rule 9 applies: stop and propose a split of the remaining work.
-5. Tick stage 6 only after the last task's size check (step 4) passes and, on the TASKS > 3 path, after SDD's final whole-branch review. Commit and push it then: `git push origin "$BRANCH"` (on the TASKS ≤ 3 path, together with the last task's progress.md line from step 2.4).
+5. Tick stage 6 in a command of its own, and only after the last task's size check (step 4) passes and, on the TASKS > 3 path, after SDD's final whole-branch review. Then commit it and push: `git push origin "$BRANCH"` (on the TASKS ≤ 3 path, together with the last task's progress.md line from step 2.4).
 
 ## Outputs
 

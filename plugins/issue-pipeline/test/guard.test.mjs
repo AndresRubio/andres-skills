@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkCommand, isActivating } from '../skills/ship/scripts/lib/guard.mjs';
 import { tempDir, writeFiles } from './helpers/git.mjs';
+import { growsLinearly } from './helpers/growth.mjs';
 
 const HOOK = fileURLToPath(new URL('../hooks/guard.mjs', import.meta.url));
 const HOOKS_JSON = fileURLToPath(new URL('../hooks/hooks.json', import.meta.url));
@@ -607,6 +608,418 @@ test('still allows git and gh commands whose subcommand is written out', () => {
   }
 });
 
+// Run 52942895790 stopped on the first of these: the guard took the command `[` for a glob.
+test('a shell test is a command the guard can read, not a glob', () => {
+  for (const command of [
+    `${source(HOME)} && echo "CI=\${CI:-}"; FLAG=""; [ "\${CI:-}" = "true" ] && FLAG="--in-place"; node "$PIPELINE" worktree --branch "$BRANCH" $FLAG > "$RUN_DIR/worktree.json"`,
+    '[ "$A" = "$B" ]',
+    '[[ "$A" == b* ]] && echo yes',
+    '[ $A = push ]',
+    '[ "$A" ] || git status',
+  ]) {
+    assertAllowed(command);
+  }
+  for (const command of [
+    // what follows a shell test is still read
+    '[ "$A" = b ] && git $g origin main',
+    '[ "$A" = b ] && $g $p origin main',
+    '[[ "$A" == b ]] && $g push origin main',
+    '[ "$A" = b ] && git push origin main',
+    '[ "$(git push origin main)" = b ]',
+    // it can't share a command with a push
+    `${source(HOME)} && [ "$A" = b ] && git push origin "$BRANCH"`,
+    // a real glob is still a glob
+    '[g]it $p origin main',
+    '/usr/bin/gi[t] push origin main',
+    'git [p]ush origin main',
+  ]) {
+    assertKind(command, 'forbidden');
+  }
+});
+
+// Review of the 0.3.20 branch: once `[` stopped being refused as a glob, `[ "$A" = b ] && { git
+// remote set-url origin x; }` and `[ "$(git $g origin main)" = b ]` got through. Each of these is
+// refused on its own, so it has to be refused wherever a shell would run it.
+const REFUSED_ALONE = [
+  'git remote set-url origin https://example.com/x',
+  'git config remote.origin.url x',
+  'git send-pack origin main',
+  'git -c alias.x=pu x origin main',
+  'git $g origin main',
+  '$g $p origin main',
+  'git pu"sh" origin main',
+  'gh repo delete o/r',
+  'gh pr $m 5',
+  'gh pr mer"ge" 5',
+  'GIT_DIR=y git status',
+  'eval x',
+];
+
+test('a command behind a keyword, a brace or a command prefix is read like any other', () => {
+  const places = [
+    (c) => c,
+    (c) => `{ ${c}; }`,
+    (c) => `[ "$A" = b ] && { ${c}; }`,
+    (c) => `if ${c}; then echo y; fi`,
+    (c) => `if [ "$A" = b ]; then ${c}; fi`,
+    (c) => `if a; then b; elif ${c}; then d; else e; fi`,
+    (c) => `if a; then b; else ${c}; fi`,
+    (c) => `while ${c}; do sleep 1; done`,
+    (c) => `until ${c}; do sleep 1; done`,
+    (c) => `for f in a b; do ${c}; done`,
+    (c) => `case "$A" in b) ${c} ;; esac`,
+    (c) => `! ${c}`,
+    (c) => `if ! { ${c}; }; then echo y; fi`,
+    (c) => `time ${c}`,
+    (c) => `time -p ${c}`,
+  ];
+  for (const command of REFUSED_ALONE) {
+    for (const place of places) assertKind(place(command), 'forbidden');
+  }
+  for (const prefixWord of ['command', 'command -p', 'builtin', 'exec', 'coproc']) {
+    assertKind(`${prefixWord} git remote set-url origin x`, 'forbidden');
+    assertKind(`${prefixWord} git $g origin main`, 'forbidden');
+  }
+  for (const command of [
+    'if git diff --quiet; then echo same; fi',
+    'if ! git diff --quiet; then git add -A; fi',
+    'if [ "$A" = b ]; then git status; fi',
+    'for f in a b; do git add "$f"; done',
+    'for f in *.md; do [ -f "$f" ] && wc -l "$f"; done',
+    '{ git status; git log --oneline -5; }',
+    'command -v git',
+    'command -v gh && gh pr view 5',
+    'exec 2>&1',
+    'time npm test',
+    'while read -r line; do echo "$line"; done < a.txt',
+    'if',
+    'echo if git then',
+  ]) {
+    assertAllowed(command);
+  }
+});
+
+test('a push behind a keyword or a command prefix is never the allowed push', () => {
+  const s = source(HOME);
+  for (const command of [
+    `${s} && ! git push origin "$BRANCH"`,
+    `${s} && time git push origin "$BRANCH"`,
+    `${s} && command git push origin "$BRANCH"`,
+    `${s} && exec git push origin "$BRANCH"`,
+    `${s} && { git push origin "$BRANCH"; }`,
+    'if git push origin pipeline/1-x; then echo y; fi',
+    'if true; then git push origin pipeline/1-x; fi',
+    // nothing that runs before the push may have one either
+    `${s} && ! git add -A && git push origin "$BRANCH"`,
+    `${s} && time git add -A && git push origin "$BRANCH"`,
+  ]) {
+    assertKind(command, 'forbidden');
+  }
+  assertKind(`${s} && git push origin "$BRANCH" && ! git status`, 'reshape');
+});
+
+test('a command inside a substitution is read like any other', () => {
+  const places = [
+    (c) => `[ "$(${c})" = b ]`,
+    (c) => `[[ "$(${c})" == b ]]`,
+    (c) => `[ \`${c}\` = b ]`,
+    (c) => `test "$(${c})" = b`,
+    (c) => `echo $(${c})`,
+    (c) => `A=$(${c})`,
+    (c) => `A="$(${c})" npm test`,
+    (c) => `echo x > "$(${c})"`,
+    (c) => `echo "a $(echo "b $(${c})")"`,
+    (c) => `echo "$(if true; then ${c}; fi)"`,
+    (c) => `echo "\${A:-$(${c})}"`,
+    (c) => `echo \${A:-\${B:-$(${c})}}`,
+    (c) => `echo $(( $(${c}) + 1 ))`,
+    (c) => `echo $((${c}) )`,
+    (c) => `echo $((${c}) || (true))`,
+    (c) => `git commit -m "$(${c})"`,
+  ];
+  for (const command of REFUSED_ALONE) {
+    for (const place of places) assertKind(place(command), 'forbidden');
+  }
+  // a closing brace inside the substitution doesn't end the expansion around it
+  assertKind('echo "${A:-$(git ${g} origin main)}"', 'forbidden');
+  // inside backticks a backslash keeps the $ for the inner shell, which then expands it
+  assertKind('echo `git \\$g origin main`', 'forbidden');
+  assertKind('echo `echo \\`git $g origin main\\``', 'forbidden');
+  // after the push, the inner command is as forbidden as it is on its own
+  assertKind(`${source(HOME)} && git push origin "$BRANCH" && echo "$(git $g origin main)"`, 'forbidden');
+  for (const command of [
+    '[ "$(git rev-parse HEAD)" = "$BASE_SHA" ] && echo same',
+    '[ -z "$(git status --porcelain)" ] || git add -A',
+    'echo "SHA=\'$(git rev-parse HEAD)\'" >> "$RUN_DIR/vars.sh"',
+    'gh api "repos/$REPO/pulls?head=$(gh repo view --json owner -q .owner.login):x"',
+    'A=$(node "$PIPELINE" version)',
+    'echo "${A:-$(git rev-parse HEAD)}"',
+    'echo "${A:-it\'s}" "${#A}" "${A%\\}}"',
+    'echo $(( $A * $B )) $((A[1] * 2)) $(($(wc -l < a.txt) * $A))',
+    'echo $(( ($A + $B) * ($A * $B) ))',
+    'git commit -m "$(cat <<\'EOF\'\nfix: it\nEOF\n)"',
+    "echo '$(git $g origin main)'",
+    'echo "\\$(git \\$g origin main)"',
+    'echo $(< a.txt)',
+  ]) {
+    assertAllowed(command);
+  }
+});
+
+test('substitutions nested past any real use are refused, and reading them stays linear', () => {
+  const nested = (open, close, inside) => (levels) => open.repeat(levels) + inside + close.repeat(levels);
+  assertAllowed(nested('$(echo ', ')', 'x')(5));
+  for (const [open, close] of [['$(echo ', ')'], ['$((1+', '))'], ['${A:-', '}']]) {
+    const deep = nested(open, close, '$(git $g origin main)');
+    for (const levels of [4, 50]) assertKind(`echo ${deep(levels)}`, 'forbidden');
+  }
+  assertDenied(`echo ${nested('$(echo ', ')', 'x')(50)}`, /too complex/);
+  for (const [name, build] of [
+    ['nested commands', nested('$(', ')', 'x')],
+    ['nested arithmetic', nested('$((', '))', '$(x)')],
+    ['nested defaults', nested('${A:-', '}', '$(x)')],
+    ['commands side by side', (n) => '$(x) '.repeat(n)],
+    ['arithmetic side by side', (n) => '$(($(x))) '.repeat(n)],
+    ['defaults side by side', (n) => '${A:-$(x)} '.repeat(n)],
+    ['defaults that never close', (n) => '${A:-'.repeat(n)],
+    ['commands that never close, in defaults', (n) => '${$(}'.repeat(n)],
+    ['keywords', (n) => 'if '.repeat(n)],
+    ['cases in a substitution', (n) => `$(${'case a in b) '.repeat(n)})`],
+    ['comments in a substitution', (n) => `$(${'# )\n'.repeat(n)})`],
+    ['a long word in a substitution', (n) => `$(${'a'.repeat(n)}')`],
+  ]) {
+    const { ok, small, big } = growsLinearly((n) => check(build(n)), 10000);
+    assert.ok(ok, `${name}: ${small} ms, then ${big} ms for four times the input`);
+  }
+});
+
+// CI found the first of these: bash 5 runs a `case` inside $(...), while the bash 3.2 of macOS calls
+// it a syntax error. The guard took the ) of the pattern for the end of the substitution.
+test('a ) that closes no substitution does not end one', () => {
+  const places = [
+    (c) => `echo "$(case "$B" in b) ${c} ;; esac)"`,
+    (c) => `echo $(case "$B" in b) ${c} ;; esac)`,
+    (c) => `echo "$(case "$B" in a) : ;; b) ${c} ;; esac)"`,
+    (c) => `echo "$(case "$B" in (a) : ;; b) ${c} ;; esac)"`,
+    (c) => `echo "$(case "$B" in\na | b)\n${c}\n;;\nesac)"`,
+    (c) => `echo "$(case "$B" in b) case "$A" in a) : ;; esac ;; c) ${c} ;; esac)"`,
+    (c) => `echo "$(case "$B" in (a) case "$A" in b) : ;; esac ;; b) ${c} ;; esac)"`,
+    (c) => `echo "$(case "$B" in a) if x; then y; fi esac; ${c})"`,
+    (c) => `echo "$(if x; then case "$B" in b) echo 'a"b'; ${c} ;; esac; fi)"`,
+    (c) => `echo "\${A:-$(case "$B" in b) ${c} ;; esac)}"`,
+    (c) => `echo $((1 + $(case "$B" in b) ${c} ;; esac)))`,
+    (c) => `echo $((case "$B" in b) ${c} ;; esac))`,
+    (c) => `echo $((${c} # it's a ) note\n))`,
+    (c) => `echo $((echo ")" && ${c}))`,
+    (c) => `echo $((echo \\) && ${c}))`,
+    (c) => `echo "$(echo a # b )\n${c})"`,
+    (c) => `echo "$(# it's )\n${c})"`,
+    (c) => `echo "$(echo "\${A:-")"}"; ${c})"`,
+    (c) => `echo "$(echo \${A:-)}; ${c})"`,
+  ];
+  for (const command of REFUSED_ALONE) {
+    for (const place of places) assertKind(place(command), 'forbidden');
+  }
+  // the substitution still ends where it should, so what follows it is read as before
+  for (const inside of ['echo case', 'echo in case of a # b\n', 'case "$B" in b) echo 1 ;; *) echo 2 ;; esac', 'echo a#b', 'for case in a b; do echo x; done', 'echo $(ls) case', 'echo $((16#ff)) ${#A} $#', 'echo a (#1)']) {
+    assertAllowed(`x="$(${inside})" && git status`);
+    assertKind(`x="$(${inside})" && { git $g origin main; }`, 'forbidden');
+  }
+});
+
+// To find where "${...}" ends, bash pairs the single quotes in it and zsh takes each for an ordinary
+// character. So a quote or a backtick between them can hide what follows from one of the two readings.
+test('a single quote inside "${...}" is read the way bash does and the way zsh does', () => {
+  const places = [
+    (c) => `V="\${X#'"'}"; V="\${V%'"'}"; ${c}`,
+    (c) => `V="\${X//'"'/}" && ${c}`,
+    (c) => `V="\${X//'\`'/}"; ${c}`,
+    (c) => `V="\${U:-\${X#'"'}}"; ${c}`,
+    (c) => `V="\${X#'"'}"; echo "$(${c})"`,
+    (c) => `echo "$(V="\${X#'"'}"; ${c})"`,
+    (c) => `echo "\${X//'"'/$(${c})}"`,
+    (c) => `echo "\${X//'"'/'$(${c})'}"`, // these quotes are text, so the substitution runs
+    (c) => `echo "\${U:-it's}"; ${c}; echo "it's"`, // zsh runs all of it, bash none
+  ];
+  for (const command of [...REFUSED_ALONE, 'gh pr -R o/r merge 5', 'git -C "$WT" remote set-url origin x']) {
+    for (const place of places) assertKind(place(command), 'forbidden');
+  }
+  for (const command of ['git status', 'git log --oneline -5', 'gh pr view 5', 'npm test']) {
+    for (const place of places) assertAllowed(place(command));
+  }
+});
+
+test('a backtick in single quotes inside ${...} opens nothing', () => {
+  for (const strip of ["${X//'`'/}", "${X#'`'}", "${X/'`'/'`'}"]) {
+    for (const command of [`V=${strip}`, `V="${strip}"`, `echo ${strip} | wc -c`, `V="$(echo ${strip})"`]) {
+      assertAllowed(`${command} && git status`);
+      assertKind(`${command} && git $g origin main`, 'forbidden');
+    }
+  }
+  assertAllowed("V=\"${X#'```json'}\"; V=\"${V%'```'}\"; echo \"$V\" | npm test");
+  assertKind("V=\"${X#'```json'}\"; V=\"${V%'```'}\"; git $g origin main", 'forbidden');
+  // an expansion in another one is inside double quotes when they are around either
+  for (const command of ["V=${U:-${X//'`'/}}", "V=${U:-\"${X:-it's} $(date)\"}; echo 'x'"]) {
+    assertAllowed(`${command} && git status`);
+    assertKind(`${command} && git $g origin main`, 'forbidden');
+  }
+  // what is in '...' runs in arithmetic, and in bash 3.2 after the ) of a `case` pattern
+  assertKind("((echo ${U:-'$(git $g origin main)'}))", 'forbidden');
+  assertKind(`echo "\${U:-$(case "$B" in b) A=\${B/b/'\`git $g origin main\`'} ;; esac)}"`, 'forbidden');
+  // two of them can be around a command, which runs when "" is around the whole
+  for (const command of ['git $g origin main', 'git remote set-url origin x']) {
+    assertKind(`echo "\${U:-'\`${command}\`'}"`, 'forbidden');
+  }
+});
+
+const HIDDEN_BY_QUOTES = [...REFUSED_ALONE, 'gh pr -R o/r merge 5', 'git -C "$WT" remote set-url origin x'];
+
+test("$'...' ends at the first quote that has no backslash before it", () => {
+  const places = [
+    (c) => `V=\${X//$'\\''/}; ${c}`,
+    (c) => `V=\${X#$'\\''}; V=\${V%$'\\''}; ${c}`,
+    (c) => `V="\${X//$'\\''/}"; ${c}`,
+    (c) => `V="\${X#'"'}"; V="\${V%$'\\''}"; ${c}`, // bash 5 runs it
+    (c) => `echo $'it\\'s' && ${c}`,
+    (c) => `echo $'a\\\\'; ${c}`,
+    (c) => `echo "$(echo $'\\'')"; ${c}`,
+    (c) => `echo "$(echo $'\\''; ${c})"`,
+    (c) => `echo "$'"; ${c}`, // in double quotes it is only text
+  ];
+  for (const place of places) {
+    for (const command of HIDDEN_BY_QUOTES) assertKind(place(command), 'forbidden');
+    for (const command of ['git status', 'gh pr view 5', "echo 'x'"]) assertAllowed(place(command));
+  }
+  // $$ is the shell's own number. bash then takes the ' after it for an ordinary quote, and zsh reads
+  // the $' that is left.
+  for (const pid of [`echo $$'\\'`, `echo $$'\\''`, `echo $$$'\\''`, `echo "$(echo $$'\\')"`, `V=\${X#$$'\\'}`, `V="\${X#$$'\\'}"`]) {
+    for (const command of HIDDEN_BY_QUOTES) assertKind(`${pid}; ${command}`, 'forbidden');
+    assertAllowed(`${pid}; git status`);
+  }
+  assertKind("git $'push' origin main", 'forbidden');
+  assertKind("git $'\\x70ush' origin main", 'forbidden');
+  assertKind("gh api -X PUT repos/o/r/pulls/1/$'merge'", 'forbidden');
+});
+
+// What is in a heredoc neither quotes nor closes anything, so the substitution around it ends after it.
+test('a heredoc inside a substitution does not hide what comes after it', () => {
+  const heredocs = [
+    "$(cat <<'E'\nit's\nE\n)",
+    "$(cat <<'E' | tr a b # it's\nit's ) \" `\nE\n)",
+    '$(cat <<E\nit\'s\nE\n)',
+    '$(cat <<"E F"\nit\'s\nE F\n)',
+    '$(cat <<\\E\nit\'s\nE\n)',
+    '$(cat <<-E\n\tit\'s\n\tE\n)',
+    "$(cat <<A - <<'B'\nit's\nA\n\"\nB\n)",
+  ];
+  for (const heredoc of heredocs) {
+    for (const value of [heredoc, `"${heredoc}"`, `\${B:-${heredoc}}`, `"\${B:-${heredoc}}"`]) {
+      for (const command of HIDDEN_BY_QUOTES) {
+        assertKind(`V=${value}\n${command}`, 'forbidden');
+        assertKind(`V=${value} && { ${command}; }`, 'forbidden');
+        // with two of them the apostrophes pair up, so nothing looks unfinished
+        assertKind(`V=${value}\n${command}; W=${value}`, 'forbidden');
+      }
+      assertAllowed(`V=${value}\ngit status; W=${value}`);
+    }
+    assertAllowed(`git commit -m "${heredoc}" && git status`);
+  }
+  // a here-string is none, and nor is a shift in arithmetic
+  for (const value of ['$(cat <<<E\n)', '$(echo $((1<<n1))\n)', '$(echo $((1 << 2))\n)']) {
+    assertKind(`V=${value}; git $g origin main`, 'forbidden');
+    assertAllowed(`V=${value}; git status`);
+  }
+  assertKind('V=$(cat <<<E\n); git $g origin main\nE\necho x)', 'forbidden');
+  // one that never ends is read as if it were none
+  assertKind('V=$(cat <<E\n); git $g origin main', 'forbidden');
+});
+
+test('every $( and every pair of backticks inside an expansion counts, in quotes or not', () => {
+  const places = [
+    // the shell does arithmetic here, where a ' is text
+    (c) => `(( \${U:-'\`''${c}''\`'} ))`,
+    (c) => `for ((\${U:-'\`''${c}''\`'};0;)); do :; done`,
+    (c) => `a[\${U:-'\`''${c}''\`'}]=1`,
+    (c) => `echo \${X:\${U:-'\`''${c}''\`'}}`,
+    (c) => `echo $[\${U:-'\`''${c}''\`'}]`,
+    (c) => `(( \${U:-'\`' \`echo a\` ${c} \`echo b\` '\`'} ))`,
+    // and here the quotes are quotes
+    (c) => `V=\${U:-'\`'$(${c})'\`'}`,
+    (c) => `V=\${U:-'$(' $(${c}) ')'}`,
+    (c) => `V=\${U:-'$('\`${c}\`}`,
+    // or the first two are and the others are not
+    (c) => `V="\${X/'\`'/'$(${c})'}"`,
+  ];
+  for (const place of places) {
+    for (const command of ['git $g origin main', 'git -C . remote set-url origin x', 'gh pr -R o/r merge 5']) assertKind(place(command), 'forbidden');
+    for (const command of ['git status', 'gh pr view 5']) assertAllowed(place(command));
+  }
+  for (const command of ["echo \"${X//'$('/}\"", "echo ${X//'$('/}", "V=\"${X#'$('}\"; V=\"${V%')'}\""]) {
+    assertAllowed(`${command}; git status`);
+    assertKind(`${command}; git $g origin main`, 'forbidden');
+  }
+  // where it isn't clear that the $( is in quotes, the command is refused
+  assertDenied(`echo \${A:-"'"'$('}`, /too complex/);
+  // a command found again at every level around it is checked once, or this would be too complex
+  assertAllowed(`echo ${'${A:-$(a '.repeat(9)}${'x '.repeat(2000)}${')}'.repeat(9)}`);
+});
+
+test('a command of any length is checked, however its quotes nest', () => {
+  for (const line of [`V="\${X#'"'}"\n`, `V="\${X#'"'}" `, `V=\${X//$'\\''/}\n`]) {
+    assertKind(`${line.repeat(20000)}\ngit remote set-url origin x`, 'forbidden');
+  }
+  assertAllowed(`${`V="\${X#'"'}"\n`.repeat(20000)}git status`);
+  assertAllowed(`echo \${A:-${'$(x)'.repeat(200000)}}`);
+  assertAllowed('"$('.repeat(20000));
+  assertKind(`${'"$('.repeat(20000)} git push origin main`, 'forbidden');
+});
+
+// bash runs a command line by line, so a line it can't read stops it only after the lines before.
+test('the lines before one that no shell can read are checked', () => {
+  const broken = ['echo "', "echo '", 'echo $(x', 'echo ${x', 'echo `x', 'echo >', 'echo x\\', `A="\${X#'"'}"; echo "\${U:-it's}"`];
+  for (const line of broken) {
+    for (const command of REFUSED_ALONE) {
+      assertKind(`${command}\n${line}`, 'forbidden');
+      assertKind(`echo "a\nb"\n${command} # it's\necho x; ${line}`, 'forbidden');
+      assertKind(`{ ${command}; }; ${line}`, 'forbidden'); // bash 3.2 runs it when what is broken is in an expansion
+    }
+    assertAllowed(`git status\n${line}`);
+    assertAllowed(`echo "a\nb" 'c\nd'; ${line}`);
+  }
+});
+
+// The hook has 10 seconds, and a hook that runs out of them counts as allow. 200,000 blank lines took
+// the 0.3.19 guard 64 seconds, and checking substitutions reads such a text once more per level.
+test('a long command cannot run the guard out of time', () => {
+  for (const [name, build] of [
+    ['blank lines', (n) => `a${'\n'.repeat(n)}b`],
+    ['API paths', (n) => 'repos/'.repeat(n / 5)],
+    ['API paths that nearly merge', (n) => 'repos/x/pulls/'.repeat(n / 10)],
+    ['API paths that nearly write a file', (n) => 'repos/x/contents/'.repeat(n / 10)],
+    ['git config in a text it cannot tokenize', (n) => `${'git config '.repeat(n / 5)}'`],
+    ['lines before one it cannot tokenize', (n) => `${'echo "a\nb"\n'.repeat(n / 10)}'`],
+    ['quotes in "${...}"', (n) => `echo "\${A:-${"'`'".repeat(n / 3)}}"`],
+    ['quoted commands in an expansion', (n) => `echo \${A:-'${'$('.repeat(n / 2)}'}`],
+    ['quotes around each command in an expansion', (n) => `echo \${A:-${"'$('".repeat(n / 4)}${')'.repeat(n / 4)}}`],
+    ['nested commands in an expansion', (n) => `echo \${A:-${'$('.repeat(n / 3)}x${')'.repeat(n / 3)}}`],
+    ['nested arithmetic in an expansion', (n) => `echo \${A:-${'$(('.repeat(n / 5)}1${'))'.repeat(n / 5)}}`],
+    ['backticks in an expansion', (n) => `echo \${A:-${"'`'x".repeat(n / 4)}}`],
+    ['heredocs in a substitution', (n) => `echo $(${"cat <<'E'\nit's\nE\n".repeat(n / 17)})`],
+    ['heredocs that never end', (n) => '$(cat <<E\n) '.repeat(n / 12)],
+    ['expansions whose quotes never close for zsh', (n) => `V="\${X#'"'}"\n`.repeat(n / 13)],
+  ]) {
+    const { ok, small, big } = growsLinearly((n) => check(build(n)), 10000);
+    assert.ok(ok, `${name}: ${small} ms, then ${big} ms for four times the input`);
+  }
+  // what those scans look for is still found, wherever it is in the text
+  assertDenied(`true\n\n\n  g () { git "$@"; }`, /alias or a shell function/);
+  assertDenied('gh api -X PUT repos/acme/repos/pulls/1/merge', /merge API/);
+  assertDenied('gh api -X PUT x/repos/repos/o/r/merges', /merge API/);
+  assertDenied('gh api -X PATCH "repos/$REPO/git/refs/heads/main"', /refs through the API/);
+  assertDenied('gh api -X PUT repos/o/r/contents/x', /contents API/);
+  assertDenied("git config user.name x; git config remote.origin.url 'x", /git config that controls pushes/);
+});
+
 test('denies eval, however it is reached', () => {
   for (const command of [
     'eval "git status"',
@@ -933,8 +1346,27 @@ test('allows reading remotes and config, and config that does not steer pushes',
     'git config user.name',
     'git config user.name "A Name"',
     'git config core.editor true',
+    // one plain key and nothing after it only prints the value
+    'git config remote.origin.url',
+    'git config "remote.origin.url"',
+    'URL=$(git config remote.origin.url) && echo "$URL"',
+    '[ -n "$(git config branch.main.remote)" ] && echo set',
   ]) {
     assertAllowed(command);
+  }
+  // each of these can end up with a value after the key
+  for (const command of [
+    'git config remote.origin.url x',
+    'git config remote.origin.url ""',
+    'git config remote.origin.url \\\n x',
+    'git config remote.origin.url$V',
+    'git config remote.origin.url{,x}',
+    'git config remote.origin.url*',
+    'git config --unset remote.origin.url',
+    'git config remote.origin.url --unset',
+    'git config unset remote.origin.url',
+  ]) {
+    assertKind(command, 'forbidden');
   }
 });
 
@@ -1049,11 +1481,11 @@ test('isActivating recognises the Setup command and a source of a run\'s vars.sh
 
 // --- hook wrapper ---
 
-function runHook({ home, guard, input }) {
+function runHook({ home, guard, input, hook = HOOK }) {
   const env = { ...process.env, ISSUE_PIPELINE_HOME: home };
   if (guard === undefined) delete env.ISSUE_PIPELINE_GUARD;
   else env.ISSUE_PIPELINE_GUARD = guard;
-  const r = spawnSync(process.execPath, [HOOK], { input, env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [hook], { input, env, encoding: 'utf8' });
   return { code: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
@@ -1231,17 +1663,22 @@ test('hook: the deny message states the whitelist but does not name the off swit
   assert.doesNotMatch(r.stderr, /guard\//);
 });
 
-test('hook: a command the guard cannot even tokenize fails closed when it mentions push or merge', () => {
-  const home = makeHome('guard-deep-');
-  const nest = '"$('.repeat(20000);
-  const blocked = runHook({ home, guard: '1', input: bashInput(`${nest} git push origin main`) });
-  assert.equal(blocked.code, 2);
-  assert.ok(blocked.stderr.startsWith('issue-pipeline guard: could not check this command ('), blocked.stderr);
-  const merge = runHook({ home, guard: '1', input: bashInput(`${nest} gh pr merge 5`) });
-  assert.equal(merge.code, 2);
-  const quiet = runHook({ home, guard: '1', input: bashInput(nest) });
-  assert.equal(quiet.code, 0);
-  assert.equal(quiet.stderr, '');
+// A check that throws says nothing about the command, whatever words are in it.
+test('hook: a command is blocked when the check itself fails', () => {
+  const root = tempDir('guard-throws-');
+  const lib = 'skills/ship/scripts/lib';
+  writeFiles(root, {
+    'hooks/guard.mjs': readFileSync(HOOK, 'utf8'),
+    [`${lib}/session.mjs`]: readFileSync(new URL(`../${lib}/session.mjs`, import.meta.url), 'utf8'),
+    [`${lib}/guard.mjs`]: "export const isActivating = () => false;\nexport const checkCommand = () => { throw new Error('broken'); };\n",
+  });
+  const hook = path.join(root, 'hooks/guard.mjs');
+  for (const command of ['git remote set-url origin x', 'git push origin main', 'ls']) {
+    const r = runHook({ home: makeHome('guard-throws-home-'), guard: '1', input: bashInput(command), hook });
+    assert.equal(r.code, 2, command);
+    assert.match(r.stderr, /^issue-pipeline guard: could not check this command \(broken\)/);
+    assert.equal(runHook({ home: makeHome('guard-throws-home-'), guard: '0', input: bashInput(command), hook }).code, 0);
+  }
 });
 
 test('hooks.json registers the guard as a PreToolUse hook on Bash', () => {

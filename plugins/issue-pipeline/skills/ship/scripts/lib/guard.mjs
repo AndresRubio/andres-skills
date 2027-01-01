@@ -37,12 +37,16 @@ export function isActivating(command) {
 const MERGE_RULES = [
   [/\bpr\s+merge\b/, 'merging a pull request'],
   [/\bgh\s+alias\b/, 'gh aliases'],
-  [/repos\/[^\s'"]+\/(pulls\/[^\s/'"]+\/merge|merges)\b/i, 'the merge API'],
-  [/repos\/[^\s'"]+\/git\/(refs|commits|trees|tags)\b/i, 'git objects or refs through the API'],
   // Nothing in the pipeline approves or requests changes (an App approval may count toward required reviews).
   [/\bpr\s+review\b/, 'reviewing (approving or requesting changes on) a pull request'],
   [/\/pulls\/[^/\s'"]+\/reviews\b/i, 'the pull request reviews API'],
 ];
+// These two and the contents rule read what follows the first repos/ of each word (repoPaths).
+const REPO_PATH_RULES = [
+  [/.\/(?:pulls\/[^/]+\/merge|merges)\b/i, 'the merge API'],
+  [/.\/git\/(?:refs|commits|trees|tags)\b/i, 'git objects or refs through the API'],
+];
+const CONTENTS_PATH = /.\/contents\//i;
 const GRAPHQL_MERGE = /\b(mergePullRequest|enablePullRequestAutoMerge|mergeBranch|createCommitOnBranch|updateRefs?)\b/;
 const GRAPHQL_REVIEW = /\b(addPullRequestReview|submitPullRequestReview|approvePullRequest)\b/;
 
@@ -52,9 +56,23 @@ const WRITE_FLAGS = [
   /(?:^|[\s'"])--(?:field|raw-field|input)\b/,
 ];
 
+// What follows the first repos/ in each word of the text; quotes end a word too. Whatever a later
+// repos/ in the same word would match, the first one matches, so reading from there alone finds
+// the same paths, and a word that repeats repos/ is not scanned once per repeat.
+function repoPaths(text) {
+  return text.split(/[\s'"]+/).flatMap((word) => {
+    const at = word.search(/repos\//i);
+    return at < 0 ? [] : [word.slice(at + 'repos/'.length)];
+  });
+}
+
 function mergeProblem(command) {
   for (const [pattern, reason] of MERGE_RULES) {
     if (pattern.test(command)) return reason;
+  }
+  const paths = repoPaths(command);
+  for (const [pattern, reason] of REPO_PATH_RULES) {
+    if (paths.some((p) => pattern.test(p))) return reason;
   }
   if (/graphql/i.test(command) && GRAPHQL_MERGE.test(command)) {
     return 'a GraphQL mutation that merges or moves a branch';
@@ -62,7 +80,7 @@ function mergeProblem(command) {
   if (/graphql/i.test(command) && GRAPHQL_REVIEW.test(command)) {
     return 'a GraphQL mutation that reviews (approves or requests changes on) a pull request';
   }
-  if (/repos\/[^\s'"]+\/contents\//i.test(command) && WRITE_FLAGS.some((flag) => flag.test(command))) {
+  if (paths.some((p) => CONTENTS_PATH.test(p)) && WRITE_FLAGS.some((flag) => flag.test(command))) {
     return 'writing files through the contents API';
   }
   return null;
@@ -70,54 +88,214 @@ function mergeProblem(command) {
 
 // --- tokenizer ---
 
+// A text that never closes a quote or a parenthesis, or breaks off some other way. Either the shell
+// whose reading this is can't read it to the end, or the tokenizer lost its place.
 class Unparseable extends Error {}
+// A text that a shell can read and the tokenizer can't.
+class Unsupported extends Unparseable {}
+// A text the guard gives up on: the command is refused, whatever the rest of it says.
+class TooComplex extends Error {}
 
-// s[open] === '(': returns the index after the matching ')'.
-function skipParens(s, open) {
-  let depth = 0;
-  let i = open;
-  while (i < s.length) {
+// Words that stand in front of a command without being it: the shell's compound-command words, and
+// the builtins that run the command after them.
+const COMMAND_PREFIXES = new Set(['{', '!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time', 'coproc', 'command', 'builtin', 'exec']);
+// Words that end a compound command. Another of the shell's words can follow one directly (`fi esac`).
+const COMPOUND_ENDS = new Set(['}', 'fi', 'done', 'esac']);
+const PLAIN_WORD = /[^\s;&|()<>'"`$\\]+(?=[\s;&|()<>]|$)/y;
+
+// A heredoc's operator and the word that ends it. `<<<` is none, and nor is the shift in $((1<<n)).
+const HEREDOC = /(?<!<)<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][\w.-]*))(?![\w.)-])/y;
+
+// Whether s[i] starts a $$, the shell's own number, so the second $ starts nothing. In front of a '
+// zsh takes the two apart and reads a $'...'.
+const isPid = (s, i, shell) => s[i] === '$' && s[i + 1] === '$' && (shell === 'bash' || s[i + 2] !== "'");
+
+// What ends each thing that is not a command.
+const CLOSERS = { '"': '"', '${': '}', '"${': '}' };
+
+// s[from] starts a `(`, a `$(` or a `${`: returns the index after what closes it. A ) closes nothing
+// when it is quoted, in a comment, or after a pattern of a `case`, and `case` and `esac` are the
+// shell's words only where a command can start, so `echo case` opens nothing. What is still open is
+// kept in a list and not in nested calls, so no depth can overflow the stack. `quoted` says that
+// `from` is inside double quotes. `reading` is { shell, budget }: whose reading this is, and how much
+// may be read twice (see spend). The shells differ on a ' inside "${...}": to find the }, bash pairs
+// them as it does outside double quotes, and zsh takes each for an ordinary character.
+function skipNested(s, from, reading, quoted = false) {
+  const { shell } = reading;
+  const opened = []; // '(', '$(', '"', '${', '"${' (one where a ' is an ordinary character) and 'case'
+  let commandStart = false; // whether a command can start at i
+  let wordStart = false; // whether a word, so also a comment, can
+  let heredocs = []; // the ones whose text starts on the next line; null once one never ends
+  let heredoc;
+  let i = from;
+  const step = (length, starts) => {
+    i += length;
+    commandStart = wordStart = starts;
+  };
+  do {
     const c = s[i];
-    if (c === '\\') i += 2;
-    else if (c === "'") i = skipSingle(s, i);
-    else if (c === '"') i = skipDouble(s, i);
-    else if (c === '`') i = skipBackticks(s, i);
-    else {
-      if (c === '(') depth += 1;
-      else if (c === ')' && (depth -= 1) === 0) return i + 1;
+    const top = opened.at(-1);
+    if (isPid(s, i, shell)) {
+      step(2, false);
+    } else if (c === '$' && s[i + 1] === '(') {
+      opened.push('$(');
+      step(2, true);
+    } else if (c === '$' && s[i + 1] === '{') {
+      const inDouble = top ? top === '"' || top === '"${' : quoted;
+      opened.push(inDouble && shell === 'zsh' ? '"${' : '${');
+      step(2, false);
+    } else if (CLOSERS[top] === c) {
+      opened.pop();
       i += 1;
+    } else if (c === '"') {
+      opened.push('"');
+      step(1, false);
+    } else if (CLOSERS[top]) {
+      i = skipCharacter(s, i, top !== '${');
+    } else if (c === ' ' || c === '\t' || c === '\r') {
+      wordStart = true;
+      i += 1;
+    } else if (c === '#' && wordStart) {
+      const newline = s.indexOf('\n', i);
+      i = newline < 0 ? s.length : newline;
+    } else if (c === '(') {
+      opened.push('(');
+      step(1, true);
+      wordStart = false; // `(#12)` is text far more often than a comment
+    } else if (c === ')') {
+      if (top !== 'case') opened.pop();
+      step(1, top !== '$(' && opened.at(-1) === 'case'); // after a pattern, `a)` or `(a)`, comes a command
+    } else if (c === ';' || c === '&' || c === '|') {
+      step(1, true);
+    } else if (c === '\n') {
+      const after = heredocs && skipHeredocs(s, i + 1, heredocs, reading);
+      heredocs = after && [];
+      step((after ?? i + 1) - i, true);
+    } else if (c === '<' && (HEREDOC.lastIndex = i, heredoc = HEREDOC.exec(s))) {
+      heredocs?.push(heredoc);
+      step(heredoc[0].length, false);
+    } else {
+      PLAIN_WORD.lastIndex = i;
+      const word = commandStart ? PLAIN_WORD.exec(s)?.[0] : undefined;
+      if (word === 'case') opened.push('case');
+      else if (word === 'esac' && top === 'case') opened.pop();
+      i = word ? i + word.length : skipCharacter(s, i, false);
+      commandStart = COMMAND_PREFIXES.has(word) || COMPOUND_ENDS.has(word);
+      wordStart = false;
+    }
+  } while (opened.length > 0 && i < s.length);
+  if (opened.length > 0) throw new Unparseable('unbalanced parenthesis, brace or double quote');
+  return i;
+}
+
+// The index after the texts of `heredocs`, the first of which starts at i, or null when one never ends.
+function skipHeredocs(s, from, heredocs, { budget }) {
+  let i = from;
+  for (const [, tabs, ...words] of heredocs) {
+    const end = words.find(Boolean);
+    let line;
+    do {
+      if (i >= s.length) {
+        spend(budget, i - from);
+        return null;
+      }
+      const newline = s.indexOf('\n', i);
+      const next = newline < 0 ? s.length : newline + 1;
+      line = s.slice(i, newline < 0 ? next : newline);
+      i = next;
+    } while ((tabs ? line.replace(/^\t+/, '') : line) !== end);
+  }
+  return i;
+}
+
+// The index after the character at i, or after what it opens: an escape, a '...', a $'...' or
+// backticks. `quoted` says that a ' is an ordinary character here.
+function skipCharacter(s, i, quoted) {
+  const c = s[i];
+  if (c === '\\') return i + 2;
+  if (c === "'" && !quoted) return skipTo("'", s, i);
+  if (c === '$' && s[i + 1] === "'" && !quoted) return skipEscaped("'", s, i + 1);
+  if (c === '`') return skipEscaped('`', s, i);
+  return i + 1;
+}
+
+// The index after the next `close`.
+function skipTo(close, s, open) {
+  const end = s.indexOf(close, open + 1);
+  if (end < 0) throw new Unparseable(`no ${close} to close it`);
+  return end + 1;
+}
+
+// The same where a backslash takes the character after it along, so $'\'' ends at the third quote.
+function skipEscaped(close, s, open) {
+  for (let i = open + 1; i < s.length; i += s[i] === '\\' ? 2 : 1) {
+    if (s[i] === close) return i + 1;
+  }
+  throw new Unparseable(`no ${close} to close it`);
+}
+
+// Whether a shell can take the text between `$((` and `))` for arithmetic. Shells differ in how they
+// count a ) in quotes, in a comment or in a `case`, and one that counts differently runs the text as
+// a command. So it counts as arithmetic only with no comment, no `case`, and every ( and ) paired.
+const CASE_OR_COMMENT = /(?:^|[\s;&|(])(?:case\s|#)/;
+
+function canBeArithmetic(text) {
+  let depth = 0;
+  for (const c of text) {
+    if (c === '(') depth += 1;
+    else if (c === ')' && (depth -= 1) < 0) return false;
+  }
+  return depth === 0 && !CASE_OR_COMMENT.test(text);
+}
+
+// Some text is read more than once: a substitution inside another one in an expansion, and what follows
+// a heredoc that never ends. Without a limit on that, a long command could take the hook past its
+// timeout, which counts as allow.
+function spend(budget, characters) {
+  budget.left -= characters;
+  if (budget.left < 0) throw new TooComplex();
+}
+
+// s[i] starts a `$(`: returns the index after it, and whether it is arithmetic. `$((` is when its
+// parentheses close together, else it is a subshell in a substitution.
+function readParens(s, i, reading) {
+  const end = skipNested(s, i, reading);
+  const arithmetic = s[i + 2] === '(' && skipNested(s, i + 2, reading) === end - 1
+    && canBeArithmetic(s.slice(i + 3, end - 2));
+  return { end, arithmetic };
+}
+
+// The command between two backticks: the shell takes one level of backslashes off before it runs it.
+const inBackticks = (text, quoted) => text.replace(quoted ? /\\([$`"\\])/g : /\\([$`\\])/g, '$1');
+
+// The commands that can run inside a ${...} or a $((...)). Whether a quote in there quotes or is text
+// depends on the shell, on its version and on what is around the expansion. So each $( counts, and so
+// does what is between one backtick and the next, in quotes or not.
+function commandsIn(text, reading) {
+  const commands = [];
+  let quoteEnd = -1; // where the last ' so far ends, if it quotes
+  let backtick = -1; // the last one so far
+  for (let i = 0; i < text.length; i += text[i] === '\\' ? 2 : 1) {
+    if (text[i] === "'" && i > quoteEnd) {
+      quoteEnd = text.indexOf("'", i + 1);
+    } else if (text[i] === '`') {
+      const inside = backtick < 0 ? '' : text.slice(backtick + 1, i);
+      commands.push(...new Set([inBackticks(inside, false), inBackticks(inside, true)]));
+      backtick = i;
+    } else if (text[i] === '$' && text[i + 1] === '(') {
+      let end = text.length;
+      try {
+        const parens = readParens(text, i, reading);
+        end = parens.end;
+        if (!parens.arithmetic) commands.push(text.slice(i + 2, end - 1));
+      } catch (err) {
+        if (!(err instanceof Unparseable)) throw err;
+        if (i > quoteEnd) throw new TooComplex(); // in quotes it is text, as in ${A//'$('/}
+      }
+      spend(reading.budget, end - i); // an opener inside this one is read again
     }
   }
-  throw new Unparseable('unbalanced parenthesis');
-}
-
-function skipSingle(s, open) {
-  const close = s.indexOf("'", open + 1);
-  if (close < 0) throw new Unparseable('unbalanced single quote');
-  return close + 1;
-}
-
-function skipDouble(s, open) {
-  let i = open + 1;
-  while (i < s.length) {
-    const c = s[i];
-    if (c === '\\') i += 2;
-    else if (c === '"') return i + 1;
-    else if (c === '$' && s[i + 1] === '(') i = skipParens(s, i + 1);
-    else if (c === '`') i = skipBackticks(s, i);
-    else i += 1;
-  }
-  throw new Unparseable('unbalanced double quote');
-}
-
-function skipBackticks(s, open) {
-  let i = open + 1;
-  while (i < s.length) {
-    if (s[i] === '\\') i += 2;
-    else if (s[i] === '`') return i + 1;
-    else i += 1;
-  }
-  throw new Unparseable('unbalanced backtick');
+  return commands;
 }
 
 const REDIRECT_OP = /^(?:&>>|&>|<<<|<<-|<<|>>|>&|>\||<>|<&|>|<)/;
@@ -128,14 +306,18 @@ const REDIRECT_OP = /^(?:&>>|&>|<<<|<<-|<<|>>|>&|>\||<>|<&|>|<)/;
 // source slice, `expands` is true when the word contains a $ expansion or a backtick, and
 // `subst` when it contains a command substitution (also inside ${...}). `seps` lists every
 // separator in order, empty segments included, so a whitelist can see exactly what joined the
-// segments. Returns null for a command it can't tokenize (unbalanced quotes, a heredoc, and so
-// on).
-function tokenize(cmd) {
+// segments. `nested` lists the commands inside the expansions. `reading` is as in skipNested.
+// `failed` says that the text can't be tokenized to its end (a quote that never closes, and so on),
+// and then the lists hold what came before: bash runs a command line by line, so it has already run
+// the lines before the one it can't read. For a heredoc, a <<< or a <( they are empty.
+function tokenize(text, reading) {
+  const tokenizer = new Tokenizer(text, reading);
   try {
-    return new Tokenizer(cmd).run();
+    return tokenizer.run();
   } catch (err) {
-    if (err instanceof Unparseable) return null;
-    throw err;
+    if (!(err instanceof Unparseable)) throw err;
+    if (err instanceof Unsupported) return { segments: [], seps: [], nested: [], failed: true };
+    return { segments: tokenizer.segments, seps: tokenizer.seps, nested: tokenizer.nested, failed: true };
   }
 }
 
@@ -144,11 +326,13 @@ const emptySegment = () => ({ words: [], redirs: [], subst: false, start: -1, en
 // One pass over one command. Each take* and read* method starts at this.i and leaves it after
 // what it consumed.
 class Tokenizer {
-  constructor(cmd) {
+  constructor(cmd, reading) {
     this.cmd = cmd;
+    this.reading = reading;
     this.i = 0;
     this.segments = [];
     this.seps = [];
+    this.nested = [];
     this.seg = emptySegment();
     this.word = null;
     this.pending = null; // a redirection operator still waiting for its target word
@@ -157,7 +341,7 @@ class Tokenizer {
   run() {
     while (this.i < this.cmd.length) this.readNext();
     this.endSegment();
-    return { segments: this.segments, seps: this.seps };
+    return { segments: this.segments, seps: this.seps, nested: this.nested };
   }
 
   readNext() {
@@ -168,7 +352,7 @@ class Tokenizer {
       this.i += 1;
     } else if (c === '\\') this.takeEscaped();
     else if (c === "'") {
-      const end = skipSingle(cmd, i);
+      const end = skipTo("'", cmd, i);
       this.take(cmd.slice(i + 1, end - 1), end);
     } else if (c === '"') this.takeDouble();
     else if (c === '`') this.takeBackticks();
@@ -229,24 +413,41 @@ class Tokenizer {
     else this.take(next, this.i + 2);
   }
 
-  // A $(...) or ${...} is taken whole; a plain $NAME is taken one character at a time (the
-  // name's characters come through as literals).
-  takeDollar() {
-    const { cmd, i } = this;
-    if (cmd[i + 1] === '(') {
-      const end = skipParens(cmd, i + 1);
+  // A $(...) or ${...} is taken whole, and the commands inside it go to `nested`. So is a $'...', whose
+  // escapes stay as they are, so it counts as an expansion. A plain $NAME is taken one character at a
+  // time (the name's characters come through as literals).
+  takeDollar(quoted = false) {
+    const { cmd, i, reading } = this;
+    const next = cmd[i + 1];
+    if (next === '(') {
+      const { end, arithmetic } = readParens(cmd, i, reading);
+      if (arithmetic) this.nestCommandsIn(cmd.slice(i + 3, end - 2));
+      else this.nested.push(cmd.slice(i + 2, end - 1));
       this.take(cmd.slice(i, end), end, { subst: true });
-    } else if (cmd[i + 1] === '{') {
-      const close = cmd.indexOf('}', i + 2);
-      if (close < 0) throw new Unparseable('unbalanced brace');
-      const slice = cmd.slice(i, close + 1);
-      this.take(slice, close + 1, { expands: true, subst: /\$\(|`/.test(slice) });
-    } else this.take('$', i + 1, { expands: true });
+    } else if (next === '{') {
+      const end = skipNested(cmd, i, reading, quoted);
+      const inside = cmd.slice(i + 2, end - 1);
+      this.nestCommandsIn(inside);
+      this.take(cmd.slice(i, end), end, { expands: true, subst: /\$\(|`/.test(inside) });
+    } else if (next === "'" && !quoted) {
+      const end = skipEscaped("'", cmd, i + 1);
+      this.take(cmd.slice(i + 2, end - 1), end, { expands: true });
+    } else {
+      const end = i + (isPid(cmd, i, reading.shell) ? 2 : 1);
+      this.take(cmd.slice(i, end), end, { expands: true });
+    }
   }
 
-  takeBackticks() {
-    const end = skipBackticks(this.cmd, this.i);
-    this.take(this.cmd.slice(this.i, end), end, { subst: true });
+  // One at a time: there can be more of them than a call takes arguments.
+  nestCommandsIn(text) {
+    for (const command of commandsIn(text, this.reading)) this.nested.push(command);
+  }
+
+  takeBackticks(quoted = false) {
+    const { cmd, i } = this;
+    const end = skipEscaped('`', cmd, i);
+    this.nested.push(inBackticks(cmd.slice(i + 1, end - 1), quoted));
+    this.take(cmd.slice(i, end), end, { subst: true });
   }
 
   takeDouble() {
@@ -257,8 +458,8 @@ class Tokenizer {
       const c = cmd[this.i];
       if (c === undefined) throw new Unparseable('unbalanced double quote');
       if (c === '\\') this.takeEscapedInDouble();
-      else if (c === '$') this.takeDollar();
-      else if (c === '`') this.takeBackticks();
+      else if (c === '$') this.takeDollar(true);
+      else if (c === '`') this.takeBackticks(true);
       else this.take(c, this.i + 1);
     }
     this.i += 1;
@@ -280,8 +481,8 @@ class Tokenizer {
   readRedirect() {
     const { cmd, i, word } = this;
     const op = REDIRECT_OP.exec(cmd.slice(i, i + 3))[0];
-    if (op.startsWith('<<')) throw new Unparseable('heredoc');
-    if (cmd[i + op.length] === '(') throw new Unparseable('process substitution');
+    if (op.startsWith('<<')) throw new Unsupported('heredoc');
+    if (cmd[i + op.length] === '(') throw new Unsupported('process substitution');
     let start = i;
     if (word && !word.expands && /^\d+$/.test(word.text) && cmd.slice(word.start, word.end) === word.text) {
       start = word.start; // `2>&1`: the digits are the file descriptor, not an argument
@@ -307,11 +508,18 @@ class Tokenizer {
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
 
-// A segment's leading VAR=value words, and the rest (the command and its arguments).
+// What a segment runs: `words` is the command and its arguments, and `assigns` and `prefixes`
+// count the VAR=value words and the command prefixes in front of it. Every rule below reads the
+// command from here, so none of them can miss a git that comes after a `then` or a `{`.
 function split(seg) {
-  let k = 0;
-  while (k < seg.words.length && ASSIGNMENT.test(seg.words[k].raw)) k += 1;
-  return { assigns: k, words: seg.words.slice(k) };
+  let assigns = 0;
+  let prefixes = 0;
+  for (const { raw, text } of seg.words) {
+    if (ASSIGNMENT.test(raw)) assigns += 1;
+    else if (COMMAND_PREFIXES.has(text) || (prefixes > 0 && text === '-p')) prefixes += 1; // `time -p`, `command -p`
+    else break;
+  }
+  return { assigns, prefixes, words: seg.words.slice(assigns + prefixes) };
 }
 
 // A literal path ending in git or gh. Case-insensitive, because a case-insensitive file system
@@ -320,7 +528,9 @@ const isGit = (w) => !w.expands && /^(?:[^*?[]*\/)?git$/i.test(w.text);
 const isGh = (w) => !w.expands && /^(?:[^*?[]*\/)?gh$/i.test(w.text);
 // A word the guard can't read (an expansion or a glob). As a first word followed by a push word
 // it is treated as a push it can't vouch for; as the subcommand of git or gh it is denied.
-const isDynamic = (w) => w.expands || /[*?[]/.test(w.text);
+// `[` and `[[` on their own are the shell's test commands: a bracket glob needs its closing bracket.
+const SHELL_TESTS = new Set(['[', '[[']);
+const isDynamic = (w) => w.expands || (/[*?[]/.test(w.text) && !SHELL_TESTS.has(w.text));
 
 function isPushSegment({ words }) {
   return words.length >= 2 && (isGit(words[0]) || isDynamic(words[0])) && words.slice(1).some((w) => w.text === 'push');
@@ -367,6 +577,7 @@ function redirectProblem(seg) {
 // usesBranchVar } so the caller can still look at the rest of the command.
 function inspectPush(seg, parts) {
   if (parts.assigns > 0) return { reason: 'environment assignments before git' };
+  if (parts.prefixes > 0) return { reason: 'a push behind a shell keyword or a command prefix' };
   if (!isGit(parts.words[0])) return { reason: "a command the guard can't identify as git, followed by push" };
   const [, sub, ...args] = parts.words;
   if (sub.text.startsWith('-')) return { reason: 'git options before push' };
@@ -440,25 +651,27 @@ function hiddenSubcommandProblem(segments) {
 
 // eval builds commands from strings at run time, so nothing the guard reads is what runs. An
 // alias or a shell function gives git another name for a later call, where the guard would see
-// neither `git` nor `push`. The pipeline never uses any of them. The command word is the first
-// word after assignments, compound-command words and command/builtin.
-const COMMAND_PREFIXES = new Set(['{', '!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'time', 'command', 'builtin']);
+// neither `git` nor `push`. The pipeline never uses any of them.
 const DEFINES = 'defining an alias or a shell function';
-// `name()` or `name ()` where a command starts. `$(` and `$((` have no name in front of them.
-const FUNCTION_DEFINITION = /(?:^|[;&|\n])\s*[A-Za-z_][\w-]*\s*\(\s*\)/;
+// `name()` or `name ()` where a command starts. `$(` and `$((` have no name in front of them. A
+// newline is a start of its own, so the blanks after a start leave it out: with \s there, a run of
+// blank lines would be read again from each of them.
+const FUNCTION_DEFINITION = /(?:^|[;&|\n])[^\S\n]*[A-Za-z_][\w-]*\s*\(\s*\)/;
 
 function evalProblem(segments) {
   for (const seg of segments) {
-    const { words } = split(seg);
-    const word = words.find((w) => !COMMAND_PREFIXES.has(w.text));
-    if (word && word.text === 'eval') return 'eval';
-    if (word && (word.text === 'alias' || word.text === 'function')) return DEFINES;
+    const [word] = split(seg).words;
+    if (word?.text === 'eval') return 'eval';
+    if (word?.text === 'alias' || word?.text === 'function') return DEFINES;
   }
   return null;
 }
 
 const REMOTE_WRITES = new Set(['add', 'set-url', 'rename', 'remove', 'rm', 'set-branches']);
 const CONFIG_READS = new Set(['--get', '--get-all', '--get-regexp', '--list', '-l']);
+// `git config <key>` with nothing after it prints the value. The key has to be plain text: an
+// expansion or a {,} could turn it into a key and a value.
+const PLAIN_KEY = /^(["']?)[\w.-]+\1$/;
 const PUSH_CONFIG_KEY = /^(?:(?:remote|url|push|branch|alias|include|includeif|credential|http|protocol|uploadpack|receivepack)\.|core\.(?:hookspath|sshcommand|gitproxy|askpass)$)/i;
 
 function gitSettingsProblem(segments) {
@@ -471,6 +684,7 @@ function gitSettingsProblem(segments) {
     const config = args.indexOf('config');
     if (config < 0) continue;
     const after = args.slice(config + 1);
+    if (after.length === 1 && PLAIN_KEY.test(words.at(-1).raw)) continue;
     if (!after.some((a) => CONFIG_READS.has(a)) && after.some((a) => !a.startsWith('-') && PUSH_CONFIG_KEY.test(a))) {
       return 'changing git config that controls pushes';
     }
@@ -478,9 +692,10 @@ function gitSettingsProblem(segments) {
   return null;
 }
 
-// The same two rules on raw text, for a command that can't be tokenized (a heredoc, say).
+// The same two rules on raw text, for a command that can't be tokenized (a heredoc, say). The scan
+// for a key stops at the next `git config`, which starts one of its own, so no text is read twice.
 const RAW_REMOTE_WRITE = /\bgit\s+remote\s+(add|set-url|rename|remove|rm|set-branches)\b/i;
-const RAW_CONFIG_WRITE = /\bgit\s+config\b[^\n]*\b((remote|url|push|branch|alias|include|includeif|credential|http)\.|core\.(hookspath|sshcommand)\b)/i;
+const RAW_CONFIG_WRITE = /\bgit\s+config\b(?:(?!\bgit\s+config\b)[^\n])*\b((remote|url|push|branch|alias|include|includeif|credential|http)\.|core\.(hookspath|sshcommand)\b)/i;
 
 function rawSettingsProblem(text) {
   if (RAW_REMOTE_WRITE.test(text)) return 'changing git remotes';
@@ -673,8 +888,8 @@ function sourceProblem(pathWord, home) {
 
 // A command with a push in it may contain only: a vars.sh source as its first segment, cd,
 // git add, git commit (not --no-verify), git status, the push itself, and a tail or head of the
-// push's output; joined by && (and that one |); with no substitution, no assignment and no
-// redirection except to /dev/null or a descriptor duplication. So nothing in it can change
+// push's output; joined by && (and that one |); with no substitution, no assignment, no command
+// prefix and no redirection except to /dev/null or a descriptor duplication. So nothing in it can change
 // what the push does, and the vars.sh the guard reads is the one the shell sources. When the
 // push uses $BRANCH, that vars.sh must be sourced and end with a pipeline/ branch.
 //
@@ -691,7 +906,7 @@ function sourceProblem(pathWord, home) {
 //     one |), or a source that is missing or not first while everything before the push is
 //     allowed. The source path is still checked, so a missing source is a shape problem only
 //     because there is no vars.sh to distrust.
-function whitelistProblem({ segments, seps }, home, readFile, usesBranchVar) {
+function whitelistProblem({ segments, seps }, { home, readFile }, usesBranchVar) {
   const parts = segments.map(split);
   const lastPush = parts.findLastIndex(isPushSegment);
   const forbidden = (reason) => ({ reason, kind: 'forbidden' });
@@ -707,7 +922,7 @@ function whitelistProblem({ segments, seps }, home, readFile, usesBranchVar) {
     if (joiner !== null && joiner !== '&&' && joiner !== '|') shape ??= AROUND;
     const kind = segmentKind(p, joiner, kinds[i - 1]);
     kinds.push(kind);
-    const wrong = seg.subst || p.assigns > 0 || kind === null || (kind !== 'push' && redirectProblem(seg));
+    const wrong = seg.subst || p.assigns > 0 || p.prefixes > 0 || kind === null || (kind !== 'push' && redirectProblem(seg));
     if (wrong) {
       if (i < lastPush) return forbidden(AROUND);
       shape ??= AROUND;
@@ -764,17 +979,55 @@ const mentionsPush = (text) => STANDALONE_GIT.test(text) && STANDALONE_PUSH.test
 
 const defaultReadFile = (file) => readFileSync(file, 'utf8');
 
+const TOO_COMPLEX = 'a command too complex to check';
+// How deep substitutions may nest. Each level is read once more, so without a limit a long command of
+// nested ones would take the hook past its timeout, which counts as allow.
+const MAX_NESTING = 10;
+// How many characters may be read more than once, which is far more than any real command needs.
+const rereadLimit = (command) => 1e6 + 20 * command.length;
+
+// The guard doesn't know which shell will run the command, so where bash and zsh can read it
+// differently it has to pass both readings.
 export function checkCommand(command, { home, readFile = defaultReadFile } = {}) {
+  const readAs = (shell) => {
+    try {
+      return check(command, { home, readFile, shell, budget: { left: rereadLimit(command) }, seen: new Set() }, 0);
+    } catch (err) {
+      if (err instanceof TooComplex) return deny(TOO_COMPLEX);
+      throw err;
+    }
+  };
+  const zsh = readAs('zsh');
+  const readAlike = !command.includes("'") || !/\$(?:\{|\$')/.test(command);
+  if (readAlike || zsh.kind === 'forbidden') return zsh;
+  const bash = readAs('bash');
+  return bash.allow ? zsh : bash;
+}
+
+// The first problem in the commands inside a command's expansions. commandsIn can find the same one
+// again at each level around it, so `seen` has those already checked.
+function nestedProblem(nested, options, depth) {
+  if (nested.length > 0 && depth === MAX_NESTING) return TOO_COMPLEX;
+  for (const command of nested) {
+    if (options.seen.has(command)) continue;
+    options.seen.add(command);
+    const problem = check(command, options, depth + 1).reason;
+    if (problem) return problem;
+  }
+  return null;
+}
+
+function check(command, options, depth) {
   const merge = mergeProblem(command);
   if (merge) return deny(merge);
 
   const text = command.trim();
   if (FUNCTION_DEFINITION.test(text)) return deny(DEFINES);
-  const tokens = tokenize(text);
-  if (!tokens) {
-    if (mentionsPush(text)) return deny('a command too complex to check');
+  const tokens = tokenize(text, options);
+  if (tokens.failed) {
+    if (mentionsPush(text)) return deny(TOO_COMPLEX);
     const settings = rawSettingsProblem(text);
-    return settings ? deny(settings) : ALLOW;
+    if (settings) return deny(settings);
   }
 
   // The merge rules again, over the words with their quotes and escapes taken off.
@@ -785,7 +1038,8 @@ export function checkCommand(command, { home, readFile = defaultReadFile } = {})
   const other = ghMergeProblem(tokens.segments) ?? gitSettingsProblem(tokens.segments)
     ?? hiddenSubcommandProblem(tokens.segments) ?? evalProblem(tokens.segments)
     ?? commandLineConfigProblem(tokens.segments) ?? gitEnvProblem(tokens.segments)
-    ?? pushPlumbingProblem(tokens.segments) ?? ghRepoProblem(tokens.segments);
+    ?? pushPlumbingProblem(tokens.segments) ?? ghRepoProblem(tokens.segments)
+    ?? nestedProblem(tokens.nested, options, depth);
   if (other) return deny(other);
 
   // Forbidden problems return at once. A reshape problem is kept while the rest is checked,
@@ -803,7 +1057,7 @@ export function checkCommand(command, { home, readFile = defaultReadFile } = {})
     allowedSpans.push([seg.start, seg.end]);
   }
   if (allowedSpans.length > 0) {
-    const problem = whitelistProblem(tokens, home, readFile, usesBranchVar);
+    const problem = whitelistProblem(tokens, options, usesBranchVar);
     if (problem?.kind === 'forbidden') return deny(problem.reason);
     shape ??= problem?.reason ?? null;
   }

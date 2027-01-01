@@ -89,9 +89,7 @@ async function main() {
     if (verdict.allow) return;
     block(`issue-pipeline guard: ${verdict.reason}.\n${verdict.kind === 'reshape' ? RESHAPE_ADVICE : FORBIDDEN_ADVICE}`);
   } catch (err) {
-    if (active && /\b(push|merge)\b/.test(command)) {
-      block(`issue-pipeline guard: could not check this command (${err.message})`);
-    }
+    if (active) block(`issue-pipeline guard: could not check this command (${err.message})`);
   }
 }
 
