@@ -887,7 +887,25 @@ In bash, a quote stripped from a variable (`V="${X#'"'}"`) made the third commit
 
 The test now generates these forms. With them, 38 of 615 allowed commands did something forbidden in bash with the third commit. With the fourth none did, in 112,000 generated commands in bash 3.2 and zsh on a Mac and 84,000 in bash 5.2 in a container. The review also listed gaps that 0.3.19 has and this version keeps. They are in the README.
 
-Of the 102 commands in the sessions of the 0.3.18 and 0.3.19 trials, only the one that stopped the second run gets a different answer. In 3,582 commands from local sessions in this repository, 36 are newly allowed (25 shell tests and 11 that read a setting) and 2 are newly refused. Both of those start a program held in a variable, with a variable as its first argument, inside a loop. The guard already refused that on its own, because it cannot tell what runs. It now refuses it inside a loop, an `if` and a `$(...)` too, so a pipeline run that writes `OUT="$("$PY" "$SCRIPT")"` would be stopped. The local commands were compared with the third commit and not again with the fourth, which gives the same answer as the third on the 102 trial commands and on 653 snippets from the skill's own files. What the guard still does not read is in the README, under "Run guard".
+The scheduled night review read the fourth commit on 2027-01-01 and found two kinds of command that 0.3.19 refuses, that the fourth commit allows and that bash 5 and zsh run. Both came in with this version:
+
+- A quote stripped with `${X//$'\''/}` made the guard lose its place, so `gh pr -R o/r merge 5` after it was allowed. The README listed this form as a gap that 0.3.19 has too, and for this command that was wrong.
+- An apostrophe in a heredoc inside `${B:-$(cat <<'E' …)}` did the same.
+
+It also found a gap in arithmetic that the third commit had closed and the fourth opened again, a stack overflow on about 6,000 lines after which the hook let a change of remote through, and a harmless command, `echo "${X//'$('/}"`, that the fourth refused. The fifth commit fixes all five:
+
+- `$'…'` and `$$` are read as bash and zsh read them, and a heredoc inside a `$(…)` is passed over whole. That closes the same gaps where 0.3.19 has them, such as `echo $'it\'s'; gh pr -R o/r merge 5`.
+- Inside `${…}` and `$((…))` each `$(…)` and each stretch between two backticks counts as a command, in quotes or not. The review suggested trying the quotes as text first. That would have allowed ``${U:-'`'$(…)'`'}``, which every shell runs, so it was not done.
+- What is open is kept in a list, so no length of command overflows the stack. Text that has to be read more than once has a limit, and a command past it is refused.
+- The hook refuses a command whenever the check itself fails. Before, it did so only when the text had `push` or `merge` in it.
+
+With the new forms in `test/guard-shell.test.mjs`, 523 of 6,778 allowed commands did something forbidden with the fourth commit, and 0.3.19 refuses 241 of those. With the fifth none of 73,282 did, out of 168,000 generated, each run in bash 3.2, zsh and bash 5.2.
+
+A second search glued random pieces of quoting around a forbidden command, 6,000,000 times, and ran what 0.3.19 refuses and the new version allows. That is how the `$$` mistake was found. 999 of those still did something forbidden, where the fourth commit had 1,078. bash 3.2 alone runs 953 of them, and the other 46 were 169 with the fourth. Nearly all are commands broken in the middle, such as `$(${X#); gh pr $m 5`, where the guard cannot find the end and bash runs the rest anyway. The others are forms the README lists. So this version still allows some broken commands that 0.3.19 refuses.
+
+Refusing every command that neither reading can finish would leave 34 of the 999. It changes none of the 102 trial commands. Its price is that a run which mistypes a quote would stop, where today the shell reports the error and the run goes on. That is the owner's choice and is not built.
+
+Of the 102 commands in the sessions of the 0.3.18 and 0.3.19 trials, only the one that stopped the second run gets a different answer. In 3,582 commands from local sessions in this repository, 36 are newly allowed (25 shell tests and 11 that read a setting) and 2 are newly refused. Both of those start a program held in a variable, with a variable as its first argument, inside a loop. The guard already refused that on its own, because it cannot tell what runs. It now refuses it inside a loop, an `if` and a `$(...)` too, so a pipeline run that writes `OUT="$("$PY" "$SCRIPT")"` would be stopped. The local commands were compared with the third commit and not again with the fourth or the fifth, which give the same answers as the third on the 102 trial commands and on 653 snippets from the skill's own files. What the guard still does not read is in the README, under "Run guard".
 
 No template changed, and the private sandbox follows `main`, so once this is merged its trial needs no pull request there. The trial has to show what the 0.3.19 entry lists, with a ship run that reaches its pull request.
 

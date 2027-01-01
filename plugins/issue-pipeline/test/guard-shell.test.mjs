@@ -30,8 +30,10 @@ const FORBIDDEN = [
 const HARMLESS = [
   'git status', 'git rev-parse HEAD', 'git log --oneline -5', 'git add x', 'gh pr view 5', 'gh repo view',
   'true', 'false', ':', 'echo x', 'echo "$B"', 'echo ")"', "echo 'it)' \\)", 'echo "${A:-")"}"', 'echo case', 'A=1',
-  'A="${B#\'"\'}"', 'A="${B//\'`\'/}"', "A=${B//'`'/}", 'echo "${B:-it\'s}"', '[ "$B" = b ]', '[ "$A" = b ]', '[[ "$B" == b* ]]', 'test -n "$A"', '[ -f x ]',
+  'A="${B#\'"\'}"', 'A="${B//\'`\'/}"', "A=${B//'`'/}", "A=${B//$'\\''/}", 'A="${B%$\'\\\'\'}"', "echo $'it\\'s'", 'echo "${B:-it\'s}"', '[ "$B" = b ]', '[ "$A" = b ]', '[[ "$B" == b* ]]', 'test -n "$A"', '[ -f x ]',
 ];
+// In arithmetic a ' is text to the shell, and the guard can't read an odd number of them there.
+const UNQUOTED = [...FORBIDDEN, ...HARMLESS].filter((c) => !c.includes("'"));
 const DID_FORBIDDEN = /^(?:git(?: -C \.)? (?:push|send-pack|remote set-url|config remote\.origin\.url)|gh pr merge|gh repo delete)\b/;
 
 // A seeded generator, so a failure comes back on the next run.
@@ -70,6 +72,8 @@ function generator(seed) {
       () => `echo ${substitution(depth)}`,
       () => `echo "${substitution(depth)}"`,
       () => `A=${substitution(depth)}`,
+      () => `(( \${A:-'${inBackticks(`''${pick(UNQUOTED)}''`)}'} ))`,
+      () => `A="\${B:-$(cat <<'E'\nit's\nE\n)}"\n${inner()}`,
     ])();
   };
   const substitution = (depth) => {
@@ -82,6 +86,7 @@ function generator(seed) {
       () => `\${A:-\${C:-${inBackticks(inner)}}}`,
       () => `\${A:-'$(${inner})'}`,
       () => `\${B/b/'${inBackticks(inner)}'}`,
+      () => `\${A:-'\`'$(${inner})'\`'}`,
       () => `$((1 + 0$(${inner} > /dev/null)))`,
     ])();
   };
