@@ -19,7 +19,6 @@ As of 2026-12-23, these had not been seen in Actions. A later entry in the log m
 - On 0.3.9 or later, a split, a sub-issue that starts from its own label, and one that starts after the merge before it. The only split so far, on 2026-11-13, created its sub-issues, and the route then refused to start them. 0.3.9 changed that rule.
 - Whether webhook payloads carry `issue_dependencies_summary`, which the route's refusal of blocked issues relies on.
 - A fix run dispatch that fails, a conflict on a head whose review was skipped, and a dispatch made with the default token instead of `PIPELINE_TOKEN`. Only the tests cover them.
-- A run on Opus 5.6. Its price came with 0.3.17, and 0.3.19 is the first version whose workflows use it. Sonnet 5.6 has run since, in the 0.3.19 trial.
 
 The newest "Version" entry says what its own trial still has to show.
 
@@ -908,6 +907,34 @@ Refusing every command that neither reading can finish would leave 34 of the 999
 Of the 102 commands in the sessions of the 0.3.18 and 0.3.19 trials, only the one that stopped the second run gets a different answer. In 3,582 commands from local sessions in this repository, 36 are newly allowed (25 shell tests and 11 that read a setting) and 2 are newly refused. Both of those start a program held in a variable, with a variable as its first argument, inside a loop. The guard already refused that on its own, because it cannot tell what runs. It now refuses it inside a loop, an `if` and a `$(...)` too, so a pipeline run that writes `OUT="$("$PY" "$SCRIPT")"` would be stopped. The local commands were compared with the third commit and not again with the fourth or the fifth, which give the same answers as the third on the 102 trial commands and on 653 snippets from the skill's own files. What the guard still does not read is in the README, under "Run guard".
 
 No template changed, and the private sandbox follows `main`, so once this is merged its trial needs no pull request there. The trial has to show what the 0.3.19 entry lists, with a ship run that reaches its pull request.
+
+## The 0.3.20 trial on the private sandbox, 2027-01-01
+
+The private sandbox follows `main` of andres-skills, then at `9d2e03e` (pull request 58), and needed no change. Throwaway issue 68 asks for the same function as issue 67, which 0.3.19 never got to build. The pipeline opened pull request 69 for it and marked it `ready`.
+
+| What was checked | Run | Result |
+|---|---|---|
+| The ship run for issue 68 | 53122203494 | 58 turns in 349 seconds, pull request 69 opened with 8 new tests. The guard refused none of its 50 Bash commands; 1.34 dollars |
+| The review | 53122855197 | `accepted` with one minor finding, 25 turns in 175 seconds; 1.61 dollars |
+| The pass after it | 53123261854 | `ready`, and a score run dispatched |
+| The score run | 53123288804 | `compliant` and `actionable`, about a cent |
+| The pass after pull request 69 was closed | 53123500193 | nothing to do |
+
+The trial cost 2.95 dollars. What the 0.3.19 entry asked for, and what came out:
+
+- All three sessions really started, on Claude Code 2.1.358. The ship run used Sonnet 5.6, and Opus 5.6 for its two self-reviews. The review ran on Fable 5.2 and the score run on Haiku 5.5.
+- Both 5.6 prices work. The run record names both models and has nothing under `unpriced`. It gives 1.16 dollars, 0.17 less than Claude Code reported.
+- The ship run had no refused tool call. The review had two, where the accepted reviews of 0.3.15, 0.3.16 and 0.3.18 had one. The review workflow does not save its session, so nothing says which calls they were.
+- The pull request that the ship run opened started `pipeline-review`.
+
+The session ticked each stage in a command of its own before the push, as stages 4 to 8 now say.
+
+Not shown by this trial:
+
+- The guard's new answer to a shell test. This session wrote none, and 0.3.19's guard allows all 50 of its commands too. Only the tests and the replay of the command that stopped the 0.3.19 trial show that fix.
+- A command that the guard has to refuse, and a fix run on 0.3.20.
+
+The search for the `CANARY.md` string found it only in the private repository. Issue 68 and pull request 69 are closed without a merge, and their branch still exists. The tag `issue-pipeline--v0.3.20` is on `9d2e03e`, the commit the trial ran. When this was written, the private sandbox still followed `main` and the public one still pinned `issue-pipeline--v0.3.18`.
 
 ## Conventions this work followed
 
